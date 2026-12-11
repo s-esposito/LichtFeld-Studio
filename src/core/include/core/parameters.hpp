@@ -536,29 +536,32 @@ namespace lfs::core {
             void apply_training_profile(std::string_view profile);
         };
 
-        // --optimizer optgs: what its model needs of the other settings, shared by the trainer and the training panel.
-        // optgs.cpp's model takes one update from the gradient summed over this many views.
-        inline constexpr size_t kOptgsViewsPerStep = 8;
-        struct OptgsSetting {
-            std::string_view prop; // the setting's property id
+        // A setting given a value: its property id and the value.
+        struct SettingChange {
+            std::string_view prop;
             std::variant<bool, int, float, size_t> value;
         };
-        // opt.views_per_update, or the optimizer's own when 0.
+
+        // optgs.cpp's model takes one update from the gradient summed over this many views.
+        inline constexpr size_t kOptgsViewsPerStep = 8;
+        // opt.views_per_update, or the optimizer's own when 0: 1 for Adam, kOptgsViewsPerStep for optgs.
         [[nodiscard]] LFS_CORE_API int views_per_update(const OptimizationParameters& opt);
         // Densification between two updates: refine_every and stop_refine on multiples of views_per_update(opt) (an
         // update steps at the last view of each group, so a strategy refining at a multiple changes no Gaussian with
         // a gradient pending). Returns the settings it changed.
-        LFS_CORE_API std::vector<OptgsSetting> align_refinement_to_updates(OptimizationParameters& opt);
+        LFS_CORE_API std::vector<SettingChange> align_refinement_to_updates(OptimizationParameters& opt);
+
+        // --optimizer optgs: what its model needs of the other settings, shared by the trainer and the training panel.
         // The settings it cannot run with, each with the value that resolves it: depth and normal losses, GUT,
         // sparsity and the PPISP controller's distillation (which freezes the Gaussians in Adam's step) off, and SH
         // degree 3, the model's.
-        [[nodiscard]] LFS_CORE_API std::vector<OptgsSetting> optgs_conflicts(const OptimizationParameters& opt);
+        [[nodiscard]] LFS_CORE_API std::vector<SettingChange> optgs_conflicts(const OptimizationParameters& opt);
         // The settings its model was trained for that `opt` differs from: the image loss alone (no regularizers),
-        // every SH degree from the start, densification between two updates (update_aligned_refinement, with
-        // optgs's views per update) and no crop-box damping of the step.
-        [[nodiscard]] LFS_CORE_API std::vector<OptgsSetting> optgs_settings(const OptimizationParameters& opt);
+        // every SH degree from the start, densification between two updates (align_refinement_to_updates,
+        // with optgs's views per update) and no crop-box damping of the step.
+        [[nodiscard]] LFS_CORE_API std::vector<SettingChange> optgs_settings(const OptimizationParameters& opt);
         // Gives `opt` those settings; returns the ones it changed.
-        LFS_CORE_API std::vector<OptgsSetting> apply_optgs_settings(OptimizationParameters& opt);
+        LFS_CORE_API std::vector<SettingChange> apply_optgs_settings(OptimizationParameters& opt);
 
         // eval_mask is a mesh path, "bbox:x0,y0,z0,x1,y1,z1" (a world-space box), "cropbox"
         // (the training model's crop box when training starts), "masks:<folder>" (one mask per image),

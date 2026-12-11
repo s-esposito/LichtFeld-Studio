@@ -624,7 +624,7 @@ namespace lfs::python {
 
     namespace {
         // optgs's settings as {property: value}, the registered properties only (the rest are internal).
-        nb::dict optgs_settings_dict(const std::vector<core::param::OptgsSetting>& settings) {
+        nb::dict optgs_settings_dict(const std::vector<core::param::SettingChange>& settings) {
             nb::dict out;
             for (const auto& setting : settings) {
                 const std::string prop(setting.prop);

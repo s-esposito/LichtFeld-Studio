@@ -1033,6 +1033,7 @@ namespace lfs::core {
                                            {"color_variance_weight", &opt.color_variance_weight}})
                     f(std::string_view{prop}, *field, 0.0f);
                 f(std::string_view{"sh_degree_interval"}, opt.sh_degree_interval, size_t{1});
+                // optgs's views per update, whichever optimizer `opt` names yet (the panel asks before switching).
                 visit_aligned_refinement(opt, opt.views_per_update > 0 ? opt.views_per_update
                                                                        : static_cast<int>(kOptgsViewsPerStep),
                                          f);
@@ -1046,8 +1047,8 @@ namespace lfs::core {
             return opt.optimizer == "optgs" ? static_cast<int>(kOptgsViewsPerStep) : 1;
         }
 
-        std::vector<OptgsSetting> align_refinement_to_updates(OptimizationParameters& opt) {
-            std::vector<OptgsSetting> out;
+        std::vector<SettingChange> align_refinement_to_updates(OptimizationParameters& opt) {
+            std::vector<SettingChange> out;
             visit_aligned_refinement(opt, views_per_update(opt), [&](const std::string_view prop, auto& field,
                                                                      const auto value) {
                 if (field != value) {
@@ -1058,8 +1059,8 @@ namespace lfs::core {
             return out;
         }
 
-        std::vector<OptgsSetting> optgs_conflicts(const OptimizationParameters& opt) {
-            std::vector<OptgsSetting> out;
+        std::vector<SettingChange> optgs_conflicts(const OptimizationParameters& opt) {
+            std::vector<SettingChange> out;
             if (opt.use_depth_loss)
                 out.push_back({"use_depth_loss", false});
             if (opt.use_normal_loss)
@@ -1075,23 +1076,18 @@ namespace lfs::core {
             return out;
         }
 
-        std::vector<OptgsSetting> optgs_settings(const OptimizationParameters& opt) {
+        std::vector<SettingChange> optgs_settings(const OptimizationParameters& opt) {
             auto copy = opt;
-            std::vector<OptgsSetting> out;
-            visit_optgs_settings(copy, [&](const std::string_view prop, auto& field, const auto value) {
-                if (field != value)
-                    out.push_back({prop, value});
-            });
-            return out;
+            return apply_optgs_settings(copy);
         }
 
-        std::vector<OptgsSetting> apply_optgs_settings(OptimizationParameters& opt) {
-            std::vector<OptgsSetting> out;
+        std::vector<SettingChange> apply_optgs_settings(OptimizationParameters& opt) {
+            std::vector<SettingChange> out;
             visit_optgs_settings(opt, [&](const std::string_view prop, auto& field, const auto value) {
-                if (field == value)
-                    return;
-                out.push_back({prop, value});
-                field = value;
+                if (field != value) {
+                    field = value;
+                    out.push_back({prop, value});
+                }
             });
             return out;
         }

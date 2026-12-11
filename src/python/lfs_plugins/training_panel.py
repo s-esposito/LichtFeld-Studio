@@ -130,7 +130,7 @@ def _uses_optgs(params):
 def _optgs_change_text(params, prop, value):
     """One line of the optgs conflict dialog: the setting's label and what it becomes."""
     info = params.prop_info(prop)
-    label = property_view._localized(info.get("locale_key", ""), info.get("name") or prop).rstrip(": ")
+    label = tr_fallback(info.get("locale_key") or prop, info.get("name") or prop).rstrip(": ")
     if value is False:
         return tr("training.conflict.optgs_turn_off").format(label)
     return tr("training.conflict.optgs_set_to").format(label, value)

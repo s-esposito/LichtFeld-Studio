@@ -217,7 +217,7 @@ namespace lfs::training {
                     const std::string name = meta ? meta->name : std::string(conflict.prop);
                     const std::string to = std::visit(
                         [](const auto value) {
-                            if constexpr (std::is_same_v<decltype(value), bool>)
+                            if constexpr (std::is_same_v<std::decay_t<decltype(value)>, bool>)
                                 return std::string(value ? "on" : "off");
                             else
                                 return std::format("to {}", value);
@@ -4525,11 +4525,10 @@ namespace lfs::training {
                                                        "of the Gaussians",
                                                        strategy_->strategy_type()));
             }
-            // The strategy's optimizer takes them (create_optimizer).
-            if (const int views = lfs::core::param::views_per_update(params_.optimization); views > 1) {
+            // The strategy's optimizer was given them by create_optimizer.
+            if (const int views = lfs::core::param::views_per_update(params_.optimization); views > 1)
                 LOG_INFO("{} views per update: the gradients of {} iterations add up into each {} update", views,
                          views, optgs_ ? "optgs" : "Adam");
-            }
             apply_frozen_ranges_to_optimizer(
                 splat,
                 strategy_->get_optimizer(),
@@ -5437,7 +5436,7 @@ namespace lfs::training {
                 return;
             }
             preserve_active_popspa_parameters(accepted);
-            if (!keep_optgs_parameters(accepted))
+            if (!keep_optimizer_parameters(accepted))
                 return;
             bg_image_path_changed =
                 accepted.optimization.bg_image_path != current.optimization.bg_image_path;
@@ -5447,7 +5446,7 @@ namespace lfs::training {
         apply_param_side_effects(accepted, bg_image_path_changed);
     }
 
-    bool Trainer::keep_optgs_parameters(lfs::core::param::TrainingParameters& update) const {
+    bool Trainer::keep_optimizer_parameters(lfs::core::param::TrainingParameters& update) const {
         if (optgs_) {
             if (const auto unsupported = optgs_unsupported(update); !unsupported.empty()) {
                 LOG_WARN("optgs optimizer: parameter update ignored: {}", unsupported);
@@ -5476,7 +5475,7 @@ namespace lfs::training {
             update = std::move(pending_params_);
             pending_params_.reset();
             preserve_active_popspa_parameters(*update);
-            if (!keep_optgs_parameters(*update))
+            if (!keep_optimizer_parameters(*update))
                 return;
             bg_image_path_changed =
                 update->optimization.bg_image_path != params_.optimization.bg_image_path;
