@@ -49,6 +49,8 @@ namespace lfs::core::args {
             OptimizationCliBinding{"--optimizer", "optimizer", String},
             OptimizationCliBinding{"--optgs-library", "optgs_library", String},
             OptimizationCliBinding{"--optgs-model", "optgs_model", String},
+            OptimizationCliBinding{"--optgs-active-only", "optgs_active_only", Bool},
+            OptimizationCliBinding{"--optgs-knn-every", "optgs_knn_every", Integer},
             OptimizationCliBinding{"--sh-degree", "sh_degree", Integer},
             OptimizationCliBinding{"--sh-degree-interval", "sh_degree_interval", Integer},
             OptimizationCliBinding{"--morton-reorder-interval", "morton_reorder_interval", Integer},
@@ -846,6 +848,8 @@ namespace {
             ::args::ValueFlag<std::string> optimizer(training_group, "optimizer", lfs::core::args::optimization_cli_help("--optimizer"), {"optimizer"});
             ::args::ValueFlag<std::string> optgs_library(training_group, "optgs_library", lfs::core::args::optimization_cli_help("--optgs-library"), {"optgs-library"});
             ::args::ValueFlag<std::string> optgs_model(training_group, "optgs_model", lfs::core::args::optimization_cli_help("--optgs-model"), {"optgs-model"});
+            ::args::Flag optgs_active_only(training_group, "optgs_active_only", lfs::core::args::optimization_cli_help("--optgs-active-only"), {"optgs-active-only"});
+            ::args::ValueFlag<int> optgs_knn_every(training_group, "optgs_knn_every", lfs::core::args::optimization_cli_help("--optgs-knn-every"), {"optgs-knn-every"});
             ::args::ValueFlag<int> sh_degree(training_group, "sh_degree", lfs::core::args::optimization_cli_help("--sh-degree"), {"sh-degree"});
             ::args::ValueFlag<int> sh_degree_interval(training_group, "sh_degree_interval", lfs::core::args::optimization_cli_help("--sh-degree-interval"), {"sh-degree-interval"});
             ::args::ValueFlag<int> morton_reorder_interval(training_group, "morton_reorder_interval", lfs::core::args::optimization_cli_help("--morton-reorder-interval"), {"morton-reorder-interval"});
@@ -1805,6 +1809,8 @@ namespace {
                                         optimizer_val = cli_option_present({"--optimizer"}) ? std::optional<std::string>(::args::get(optimizer)) : std::optional<std::string>(),
                                         optgs_library_val = cli_option_present({"--optgs-library"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_library)))) : std::optional<std::string>(),
                                         optgs_model_val = cli_option_present({"--optgs-model"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_model)))) : std::optional<std::string>(),
+                                        optgs_active_only_flag = bool(optgs_active_only),
+                                        optgs_knn_every_val = cli_option_present({"--optgs-knn-every"}) ? std::optional<int>(::args::get(optgs_knn_every)) : std::optional<int>(),
                                         timelapse_images_val = cli_option_present({"--timelapse-images"}) ? std::optional<std::vector<std::string>>(::args::get(timelapse_images)) : std::optional<std::vector<std::string>>(),
                                         timelapse_every_val = cli_option_present({"--timelapse-every"}) ? std::optional<int>(::args::get(timelapse_every)) : std::optional<int>(),
                                         // Sparsity parameters
@@ -2018,6 +2024,8 @@ namespace {
                 setVal(optimizer_val, opt.optimizer);
                 setVal(optgs_library_val, opt.optgs_library);
                 setVal(optgs_model_val, opt.optgs_model);
+                setFlag(optgs_active_only_flag, opt.optgs_active_only);
+                setVal(optgs_knn_every_val, opt.optgs_knn_every);
                 setVal(strategy_val, opt.strategy);
                 setVal(timelapse_images_val, ds.timelapse_images);
                 setVal(timelapse_every_val, ds.timelapse_every);
@@ -2198,6 +2206,8 @@ namespace {
                 note_opt("optimizer", optimizer_val.has_value());
                 note_opt("optgs_library", optgs_library_val.has_value());
                 note_opt("optgs_model", optgs_model_val.has_value());
+                note_opt("optgs_active_only", optgs_active_only_flag);
+                note_opt("optgs_knn_every", optgs_knn_every_val.has_value());
                 note_opt("popspa_target_count", popspa_target_count_val.has_value());
                 note_opt("perf_bench", perf_bench_flag);
                 note_opt("perf_bench_warmup", perf_bench_warmup_val.has_value());

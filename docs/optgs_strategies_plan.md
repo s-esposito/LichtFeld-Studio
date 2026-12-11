@@ -132,6 +132,13 @@ The model was not trained with densification, so the scores check that nothing b
 - IGS+ draws split parents with every score clamped to at least 1e-12, so a free row could in principle be drawn; with
   real scores near 1 and at least k nonzero rows, the Gumbel top-k does not pick it in practice. Same under Adam; left.
 - LichtFeld uses optgs.cpp API v3 (`-DOPTGS_CUDA=ON`).
+- Settings: optgs's two step variants are exposed as `--optgs-active-only` (only the Gaussians with a gradient, their
+  neighbours searched every step: the model's released config) and `--optgs-knn-every N` (otherwise; default 100).
+  Backend and device stay fixed (CUDA device 0, where LichtFeld's tensors are), and so do the 8 views per step the
+  model was trained on.
+- GUI: the training panel has an Optimizer select (Adam, optgs) under Strategy; with optgs, the library and model
+  (with file pickers filtered to `.so`/`.dll`/`.dylib` and `.gguf`, showing `$OPTGS_LIBRARY`/`$OPTGS_MODEL` when
+  unset) and the two step settings. They are structural: fixed once training starts.
 
 Garden 4x, 16000 views, from `init.ply`, LichtFeld's eval:
 

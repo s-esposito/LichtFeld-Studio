@@ -3579,6 +3579,26 @@ namespace lfs::python {
             "Open a file dialog to select a PPISP sidecar file. Returns empty string if cancelled.");
 
         m.def(
+            "open_optgs_library_dialog",
+            [](const std::string& start_dir) -> std::string {
+                const auto result = lfs::vis::gui::OpenOptgsLibraryDialog(
+                    start_dir.empty() ? std::filesystem::path{} : lfs::core::utf8_to_path(start_dir));
+                return result.empty() ? "" : lfs::core::path_to_utf8(result);
+            },
+            nb::arg("start_dir") = "",
+            "Open a file dialog to select the optgs optimizer's library. Returns empty string if cancelled.");
+
+        m.def(
+            "open_optgs_model_dialog",
+            [](const std::string& start_dir) -> std::string {
+                const auto result = lfs::vis::gui::OpenOptgsModelDialog(
+                    start_dir.empty() ? std::filesystem::path{} : lfs::core::utf8_to_path(start_dir));
+                return result.empty() ? "" : lfs::core::path_to_utf8(result);
+            },
+            nb::arg("start_dir") = "",
+            "Open a file dialog to select an optgs model (.gguf). Returns empty string if cancelled.");
+
+        m.def(
             "open_json_file_dialog",
             []() -> std::string {
                 auto result = lfs::vis::gui::OpenJsonFileDialog();

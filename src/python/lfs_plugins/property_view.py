@@ -93,6 +93,7 @@ NUMBER_PROPS = (
     *POPSPA_PROPS,
     "ppisp_controller_lr",
     "eval_mask_opacity",
+    "optgs_knn_every",
 )
 
 BOOL_PROPS = (
@@ -125,6 +126,7 @@ BOOL_PROPS = (
     "eval_all",
     "eval_flip",
     "eval_green_infill",
+    "optgs_active_only",
 )
 
 SELECT_PROPS = ("mask_mode", "bg_mode", "normal_loss_space", "eval_space", "eval_bit_depth")
@@ -139,6 +141,9 @@ BESPOKE_OR_HIDDEN = {
     "depth_loss_mode": "bespoke fixed-value string select",
     "training_profile": "bespoke profile preset select",
     "strategy": "strategy conflict-confirmation select",
+    "optimizer": "bespoke fixed-value string select",
+    "optgs_library": "library file browser and path display",
+    "optgs_model": "model file browser and path display",
     "ppisp_controller_activation_step": "derived -1 schedule semantics",
     "bg_modulation": "legacy mirror controlled by bg_mode",
     "headless": "runtime-only read-only flag",
@@ -171,6 +176,8 @@ def _run(
 
 
 BASIC_RUNS = (
+    _run("basic_optgs", "optgs_active_only", visibility_condition_id="dep_optgs"),
+    _run("basic_optgs_knn", "optgs_knn_every", visibility_condition_id="dep_optgs_knn"),
     _run("basic_struct", "iterations", "max_cap"),
     _run(
         "basic_exposure_correction",

@@ -45,6 +45,9 @@ namespace lfs::vis::gui {
     LFS_VIS_API std::filesystem::path OpenInitFileDialog(const std::filesystem::path& defaultPath = {});
     LFS_VIS_API std::filesystem::path OpenCheckpointFileDialog(const std::filesystem::path& defaultPath = {});
     LFS_VIS_API std::filesystem::path OpenPPISPFileDialog(const std::filesystem::path& defaultPath = {});
+    // The optgs optimizer's shared library (liboptgs.so, optgs.dll, liboptgs.dylib) and its model (.gguf).
+    LFS_VIS_API std::filesystem::path OpenOptgsLibraryDialog(const std::filesystem::path& defaultPath = {});
+    LFS_VIS_API std::filesystem::path OpenOptgsModelDialog(const std::filesystem::path& defaultPath = {});
     LFS_VIS_API std::filesystem::path OpenProjectFileDialog(const std::filesystem::path& defaultPath = {});
     LFS_VIS_API std::filesystem::path OpenDatasetFolderDialog(const std::filesystem::path& defaultPath = {});
     LFS_VIS_API std::filesystem::path PickColmapSparseFolderDialog(const std::filesystem::path& defaultSparsePath = {});

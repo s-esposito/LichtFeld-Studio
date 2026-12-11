@@ -33,9 +33,11 @@ namespace lfs::training {
         static constexpr int kViewsPerStep = 8; // the model was trained on the gradient summed over 8 views
 
         // Loads the library and the model (OptgsLibrary, OptgsModel). The session is created at the first step, on
-        // the Gaussians as they are then.
+        // the Gaussians as they are then, with `run`'s step variant (knn_every, active_only); backend and device stay
+        // the default, CUDA device 0, where LichtFeld's tensors are.
         static std::expected<std::unique_ptr<OptgsOptimizer>, std::string> create(const std::string& library_path,
-                                                                                  const std::string& model_path);
+                                                                                  const std::string& model_path,
+                                                                                  const optgs::RunParams& run = {});
         ~OptgsOptimizer();
 
         // In place of Adam's step, after the backward of iteration `iteration` (one view) added its gradient. Returns
@@ -59,6 +61,7 @@ namespace lfs::training {
         std::string run_step(lfs::core::SplatData& model, AdamOptimizer& gradients);
 
         std::unique_ptr<optgs::OptgsModel> model_;
+        optgs::RunParams run_;
         optgs::Session* session_ = nullptr;
         int steps_done_ = 0;
         std::string error_;

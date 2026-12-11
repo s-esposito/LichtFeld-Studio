@@ -1021,6 +1021,8 @@ namespace lfs::core {
                 return std::format("strategy must be one of mcmc, mrnf, or igs+ (got '{}')", strategy);
             if (optimizer != "adam" && optimizer != "optgs")
                 return std::format("optimizer must be adam or optgs (got '{}')", optimizer);
+            if (optgs_knn_every < 1)
+                return std::format("optgs_knn_every must be at least 1 (got {})", optgs_knn_every);
             if (const auto sets = parse_eval_pixel_sets(eval_mask_report); !sets)
                 return std::format("eval_mask_report must be a comma list of mask, unmasked and inverted ({}: '{}')",
                                    sets.error().user_message(), eval_mask_report);

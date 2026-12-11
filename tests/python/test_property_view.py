@@ -568,6 +568,15 @@ EXPECTED_NUMBER_ROWS = {
         1.0,
         False,
     ),
+    "optgs_knn_every": (
+        "training.optgs.knn_every",
+        "training.tooltip.optgs_knn_every",
+        0,
+        10,
+        1,
+        100_000,
+        True,
+    ),
 }
 
 
@@ -669,6 +678,10 @@ EXPECTED_CHECKBOX_ROWS = {
     "eval_green_infill": (
         "training_params.eval_green_infill",
         "training.tooltip.eval_green_infill",
+    ),
+    "optgs_active_only": (
+        "training.optgs.active_only",
+        "training.tooltip.optgs_active_only",
     ),
 }
 
@@ -790,13 +803,13 @@ def test_full_migration_inventory_and_schema_are_exact(lf):
     assert property_view.NUMBER_PROPS == tuple(EXPECTED_NUMBER_ROWS)
     assert property_view.BOOL_PROPS == tuple(EXPECTED_CHECKBOX_ROWS)
     assert property_view.SELECT_PROPS == tuple(EXPECTED_SELECT_ROWS)
-    assert len(property_view.MIGRATED_PROP_IDS) == 94
-    assert len(set(property_view.MIGRATED_PROP_IDS)) == 94
+    assert len(property_view.MIGRATED_PROP_IDS) == 96
+    assert len(set(property_view.MIGRATED_PROP_IDS)) == 96
 
     group_info = lf.ui.property_group_info("optimization")
     resolved_runs = property_view.resolve_runs(group_info)
     rendered = tuple(prop for run in resolved_runs for prop in run.prop_ids)
-    assert len(EXPECTED_RENDERED_PROP_IDS) == 126
+    assert len(EXPECTED_RENDERED_PROP_IDS) == 128
     assert len(rendered) == len(set(rendered)) == len(EXPECTED_RENDERED_PROP_IDS)
     assert set(rendered) == EXPECTED_RENDERED_PROP_IDS
 
@@ -815,6 +828,9 @@ def test_auto_advanced_roster_and_exclusions_follow_declaration_order(lf):
         "depth_loss_mode",
         "training_profile",
         "strategy",
+        "optimizer",
+        "optgs_library",
+        "optgs_model",
         "ppisp_controller_activation_step",
         "bg_modulation",
         "headless",

@@ -118,6 +118,24 @@ def _is_mrnf_strategy(strategy):
     return property_view.canonical_strategy_name(strategy) == "mrnf"
 
 
+# The optgs optimizer's files (--optgs-library, --optgs-model) and the variable each falls back to when unset.
+OPTGS_PATH_ENV = {"optgs_library": "OPTGS_LIBRARY", "optgs_model": "OPTGS_MODEL"}
+
+
+def _uses_optgs(params):
+    return bool(params and params.has_params() and params.optimizer == "optgs")
+
+
+def _optgs_path_display(params, prop):
+    path = getattr(params, prop) if params and params.has_params() else ""
+    if path:
+        return os.path.basename(path)
+    env = OPTGS_PATH_ENV[prop]
+    if os.environ.get(env):
+        return tr("training.optgs.from_env").format(os.path.basename(os.environ[env]), "$" + env)
+    return tr("training.optgs.not_set")
+
+
 def _trainer_run_is_finished():
     return RuntimeState.trainer_state.value in ("completed", "stopped", "error")
 
@@ -450,6 +468,11 @@ class TrainingPanel(Panel):
         model.bind_func(
             "label_strategy_mcmc", lambda: tr("training.options.strategy.mcmc")
         )
+        model.bind_func("label_optimizer", lambda: tr("training_params.optimizer"))
+        model.bind_func("label_optimizer_adam", lambda: tr("training.options.optimizer.adam"))
+        model.bind_func("label_optimizer_optgs", lambda: tr("training.options.optimizer.optgs"))
+        model.bind_func("label_optgs_library", lambda: tr("training.optgs.library"))
+        model.bind_func("label_optgs_model", lambda: tr("training.optgs.model"))
         model.bind_func("label_sh_degree", lambda: tr("training_params.sh_degree"))
         model.bind_func(
             "label_depth_loss_mode", lambda: tr("training_params.depth_loss_mode")
@@ -623,6 +646,8 @@ class TrainingPanel(Panel):
             "dep_exposure_correction": params.use_exposure_correction,
             "dep_mrnf": _is_mrnf_strategy(params.strategy),
             "dep_igs": params.strategy == "igs+",
+            "dep_optgs": _uses_optgs(params),
+            "dep_optgs_knn": _uses_optgs(params) and not params.optgs_active_only,
             "dep_sparsity": params.enable_sparsity,
             "dep_random": params.random,
             "dep_eval": params.enable_eval,
@@ -858,6 +883,16 @@ class TrainingPanel(Panel):
             "dep_noise_infill",
             lambda: p() is not None and p().has_params() and bool(p().noise_infill_mesh),
         )
+        model.bind_func("dep_optgs", lambda: _uses_optgs(p()))
+        model.bind_func("dep_optgs_knn", lambda: _uses_optgs(p()) and not p().optgs_active_only)
+        model.bind_func(
+            "has_optgs_library",
+            lambda: p() is not None and p().has_params() and bool(p().optgs_library),
+        )
+        model.bind_func(
+            "has_optgs_model",
+            lambda: p() is not None and p().has_params() and bool(p().optgs_model),
+        )
         model.bind_func(
             "dep_eval_green_infill",
             lambda: p() is not None and p().has_params() and _green_infill_option_visible(p()),
@@ -971,6 +1006,11 @@ class TrainingPanel(Panel):
             "strategy",
             lambda: p().strategy if p() and p().has_params() else "mcmc",
             lambda v: self._set_strategy(v),
+        )
+        model.bind(
+            "optimizer",
+            lambda: p().optimizer if p() and p().has_params() else "adam",
+            lambda v: self._set_optimizer(v),
         )
         model.bind(
             "sh_degree_str",
@@ -1502,6 +1542,8 @@ class TrainingPanel(Panel):
                 else tr("training.value.none")
             ),
         )
+        model.bind_func("optgs_library_display", lambda: _optgs_path_display(p(), "optgs_library"))
+        model.bind_func("optgs_model_display", lambda: _optgs_path_display(p(), "optgs_model"))
 
     def _bind_events(self, model):
         model.bind_event("toggle_section", self._on_toggle_section)
@@ -2124,6 +2166,13 @@ class TrainingPanel(Panel):
         else:
             params.set_strategy(val)
             self._refresh_strategy_values()
+
+    def _set_optimizer(self, val):
+        params = lf.optimization_params()
+        if not params or not params.has_params() or val == params.optimizer:
+            return
+        params.set("optimizer", val)
+        self._refresh_strategy_values()
 
     def _set_int_param(self, prop, val_str):
         params = lf.optimization_params()
@@ -2896,6 +2945,25 @@ class TrainingPanel(Panel):
             selected = lf.ui.open_mesh_file_dialog(start_dir)
             if selected and params and params.has_params():
                 params.noise_infill_mesh = selected
+                if self._handle:
+                    self._handle.dirty_all()
+        elif action in ("browse_optgs_library", "browse_optgs_model"):
+            prop = action.removeprefix("browse_")
+            params = lf.optimization_params()
+            if not params or not params.has_params():
+                return
+            current = params.get(prop) or os.environ.get(OPTGS_PATH_ENV[prop], "")
+            start_dir = os.path.dirname(current) if os.path.isabs(current) else ""
+            dialog = lf.ui.open_optgs_library_dialog if prop == "optgs_library" else lf.ui.open_optgs_model_dialog
+            selected = dialog(start_dir)
+            if selected:
+                params.set(prop, selected)
+                if self._handle:
+                    self._handle.dirty_all()
+        elif action in ("clear_optgs_library", "clear_optgs_model"):
+            params = lf.optimization_params()
+            if params and params.has_params():
+                params.set(action.removeprefix("clear_"), "")
                 if self._handle:
                     self._handle.dirty_all()
         elif action == "clear_noise_infill_mesh":

@@ -639,6 +639,23 @@ namespace lfs::core::param {
                          "optgs_model", "optgs Model", d.optgs_model,
                          "The optgs model (.gguf) for the optgs optimizer; empty: $OPTGS_MODEL")
             .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
+            .bool_prop(&OptimizationParameters::optgs_active_only,
+                       "optgs_active_only", "optgs: Only Gaussians with a Gradient", d.optgs_active_only,
+                       "optgs updates only the Gaussians with a gradient and searches their neighbours every step "
+                       "(the model's released config); off: every Gaussian, faster")
+            .locale("training.optgs.active_only")
+            .tooltip("training.tooltip.optgs_active_only")
+            .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
+            .int_prop(&OptimizationParameters::optgs_knn_every,
+                      "optgs_knn_every", "optgs: Neighbour Search Every", d.optgs_knn_every, 1, 100000,
+                      "optgs steps between searches for each Gaussian's neighbours, when it updates every Gaussian")
+            .locale("training.optgs.knn_every")
+            .tooltip("training.tooltip.optgs_knn_every")
+            .precision(0)
+            .ui_step(10)
+            .flags(PROP_NEEDS_RESTART)
 
             // Shared densification parameters
             .all_strategies()

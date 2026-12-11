@@ -524,6 +524,20 @@ namespace lfs::vis::gui {
             return {makeFilter("PPISP Sidecar Files", {".ppisp"})};
         }
 
+        [[nodiscard]] std::vector<DialogFilter> optgsLibraryFilters() {
+#if defined(_WIN32)
+            return {makeFilter("optgs Library", {".dll"})};
+#elif defined(__APPLE__)
+            return {makeFilter("optgs Library", {".dylib"})};
+#else
+            return {makeFilter("optgs Library", {".so"})};
+#endif
+        }
+
+        [[nodiscard]] std::vector<DialogFilter> optgsModelFilters() {
+            return {makeFilter("optgs Model", {".gguf"})};
+        }
+
         // Native NFD/GTK filters are extension-only and cannot exclude
         // *.tmp.licht. Unpublished picks are rejected later by
         // ProjectLifecycle::normalizedProjectPath / isPublishedLichtPath.
@@ -767,6 +781,18 @@ namespace lfs::vis::gui {
     std::filesystem::path OpenPPISPFileDialog(const std::filesystem::path& defaultPath) {
         std::filesystem::path result;
         runDialog(makeOpenFileRequest(ppispFilters(), defaultPath), result);
+        return result;
+    }
+
+    std::filesystem::path OpenOptgsLibraryDialog(const std::filesystem::path& defaultPath) {
+        std::filesystem::path result;
+        runDialog(makeOpenFileRequest(optgsLibraryFilters(), defaultPath), result);
+        return result;
+    }
+
+    std::filesystem::path OpenOptgsModelDialog(const std::filesystem::path& defaultPath) {
+        std::filesystem::path result;
+        runDialog(makeOpenFileRequest(optgsModelFilters(), defaultPath), result);
         return result;
     }
 

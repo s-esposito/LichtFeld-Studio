@@ -100,7 +100,7 @@ namespace lfs::training {
     } // namespace
 
     std::expected<std::unique_ptr<OptgsOptimizer>, std::string> OptgsOptimizer::create(
-        const std::string& library_path, const std::string& model_path) {
+        const std::string& library_path, const std::string& model_path, const optgs::RunParams& run) {
         auto library = optgs::OptgsLibrary::load(library_path);
         if (!library)
             return std::unexpected(library.error());
@@ -109,8 +109,14 @@ namespace lfs::training {
             return std::unexpected(model.error());
         std::unique_ptr<OptgsOptimizer> out(new OptgsOptimizer());
         out->model_ = std::move(*model);
-        LOG_INFO("optgs optimizer: {} (API version {}), {} views per step", (*library)->path(), optgs::kApiVersion,
-                 kViewsPerStep);
+        out->run_ = run;
+        out->run_.backend = nullptr;
+        out->run_.device = 0;
+        LOG_INFO("optgs optimizer: {} (API version {}), {} views per step, {}", (*library)->path(), optgs::kApiVersion,
+                 kViewsPerStep,
+                 run.active_only ? std::string("only Gaussians with a gradient")
+                                 : std::format("every Gaussian, neighbours searched every {} steps",
+                                               run.knn_every ? run.knn_every : 100u));
         return out;
     }
 
@@ -141,8 +147,7 @@ namespace lfs::training {
             const Rows host{values.means.cpu(), values.scales.cpu(), values.quats.cpu(), values.opacities.cpu(),
                             values.sh.cpu(), n, values.sh_degree};
             const optgs::GaussiansView init = host.view();
-            const optgs::RunParams params{};
-            if (const int st = api.session_create_optimizer(model_->get(), &init, &params, &session_); st != optgs::OK)
+            if (const int st = api.session_create_optimizer(model_->get(), &init, &run_, &session_); st != optgs::OK)
                 return std::format("optgs optimizer: creating the session failed: {}", text(st));
         } else {
             if (row_map_.size() != n)

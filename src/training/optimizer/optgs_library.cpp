@@ -68,8 +68,9 @@ namespace lfs::training::optgs {
         void* handle = open_library(path, error);
         if (!handle)
             return std::unexpected(std::format(
-                "optgs optimizer: cannot load '{}' ({}). Set --optgs-library or $OPTGS_LIBRARY to liboptgs.so from a "
-                "build of optgs.cpp with -DOPTGS_CUDA=ON -DOPTGS_BUILD_SHARED=ON.",
+                "optgs optimizer: cannot load '{}' ({}). Set optgs Library in the training panel, --optgs-library or "
+                "$OPTGS_LIBRARY to liboptgs.so from a build of optgs.cpp with -DOPTGS_CUDA=ON "
+                "-DOPTGS_BUILD_SHARED=ON.",
                 path, error));
 
         const auto version = reinterpret_cast<uint32_t (*)()>(find_symbol(handle, "optgs_api_version"));
@@ -119,8 +120,8 @@ namespace lfs::training::optgs {
                                                                              const std::string& requested) {
         const std::string path = env_or(requested, "OPTGS_MODEL", "");
         if (path.empty())
-            return std::unexpected("optgs optimizer: no model. Set --optgs-model or $OPTGS_MODEL to an optgs model "
-                                   "(.gguf).");
+            return std::unexpected("optgs optimizer: no model. Set optgs Model in the training panel, --optgs-model "
+                                   "or $OPTGS_MODEL to an optgs model (.gguf).");
         Model* model = nullptr;
         if (const int status = library->api().model_load(path.c_str(), &model); status != OK)
             return std::unexpected(std::format("optgs optimizer: cannot load the model '{}': {}.", path,

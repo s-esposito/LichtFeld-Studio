@@ -2045,6 +2045,16 @@ def open_ppisp_file_dialog(start_dir: str = '') -> str:
     Open a file dialog to select a PPISP sidecar file. Returns empty string if cancelled.
     """
 
+def open_optgs_library_dialog(start_dir: str = '') -> str:
+    """
+    Open a file dialog to select the optgs optimizer's library. Returns empty string if cancelled.
+    """
+
+def open_optgs_model_dialog(start_dir: str = '') -> str:
+    """
+    Open a file dialog to select an optgs model (.gguf). Returns empty string if cancelled.
+    """
+
 def open_json_file_dialog() -> str:
     """
     Open a file dialog to select a JSON config file. Returns empty string if cancelled.

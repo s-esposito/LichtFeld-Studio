@@ -4280,7 +4280,12 @@ namespace lfs::training {
             if (auto unsupported = optgs_unsupported(params); !unsupported.empty())
                 return std::unexpected("optgs optimizer: " + unsupported);
             // Loaded first, before the dataset: a missing or wrong library is reported at once.
-            auto created = OptgsOptimizer::create(params.optimization.optgs_library, params.optimization.optgs_model);
+            const auto& opt = params.optimization;
+            optgs::RunParams run;
+            run.active_only = opt.optgs_active_only ? 1u : 0u;
+            // With active_only the neighbours are searched every step (knn_every must be 0 or 1).
+            run.knn_every = opt.optgs_active_only ? 0u : static_cast<uint32_t>(std::max(opt.optgs_knn_every, 1));
+            auto created = OptgsOptimizer::create(opt.optgs_library, opt.optgs_model, run);
             if (!created)
                 return std::unexpected(created.error());
             optgs = std::move(*created);
