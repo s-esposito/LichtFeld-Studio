@@ -93,11 +93,9 @@ namespace lfs::training {
             return r;
         }
 
-        bool ensure(Tensor& t, TensorShape shape, DataType dtype = DataType::Float32) {
-            if (t.is_valid() && t.shape() == shape && t.dtype() == dtype)
-                return false;
-            t = Tensor::empty(shape, Device::CUDA, dtype);
-            return true;
+        void ensure(Tensor& t, const TensorShape& shape) {
+            if (!t.is_valid() || t.shape() != shape)
+                t = Tensor::empty(shape, Device::CUDA, DataType::Float32);
         }
     } // namespace
 
@@ -152,7 +150,7 @@ namespace lfs::training {
                 return std::format("optgs optimizer: the model has {} Gaussians, but the densifier's changes account "
                                    "for {}: something changed the rows without recording them",
                                    n, row_map_.size());
-            // The values may have changed since the last step (MCMC's noise moves the means every iteration), and the
+            // The values may have changed since the last step (MCMC's noise moves the means after each step), and the
             // rows with them (densification): set them, the optimizer state following the rows along the map.
             const Tensor origin = row_map_.origin().to(DataType::UInt8);
             const optgs::GaussiansView set = values.view();

@@ -693,8 +693,10 @@ namespace lfs::training {
             }
         }
 
-        // Inject noise to positions every iteration
-        inject_noise();
+        // Inject noise to positions every iteration. With an external step (--optimizer optgs), which steps once
+        // every few views, step() adds it after each of those steps instead: once per update, as in gsplat.
+        if (!_optimizer->has_external_step())
+            inject_noise();
     }
 
     void MCMC::step(int iter) {
@@ -703,6 +705,8 @@ namespace lfs::training {
             {
                 LOG_TIMER("step_optimizer_step");
                 _optimizer->step(iter);
+                if (_optimizer->has_external_step() && _optimizer->external_stepped())
+                    inject_noise();
                 if (_temporal_motion) {
                     _temporal_motion->step(
                         {.step = static_cast<std::uint64_t>(iter),

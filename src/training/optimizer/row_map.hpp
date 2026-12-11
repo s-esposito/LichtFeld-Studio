@@ -12,14 +12,14 @@
 //           state (optgs's learned per-row vector) and the Adam state (the moments m, v and the step t of the gradient
 //           normalization):
 //             KEPT   both (that row, kept or moved);
-//             CHILD  the latent state and t; the moments zero;
-//             NEW    t; a fresh random latent state, the moments zero;
+//             CHILD  the latent state; the moments and t zero;
+//             NEW    a fresh random latent state; the moments and t zero;
 //             FRESH  nothing (no source): everything zero.
 //
-// MCMC's copies: the latent state of a relocated copy is its source's, an added copy's is new (random). The Adam
-// state follows the reference MCMC (gsplat's relocate and sample_add, LichtFeld's Adam), whose step goes on for
-// every row: a relocation zeroes the moments of its sources and of the relocated rows; an addition zeroes those of
-// the added rows only, the sources keeping theirs.
+// MCMC's copies: the latent state of a relocated copy is its source's, an added copy's is new (random). The moments
+// follow the reference MCMC (gsplat's relocate and sample_add, LichtFeld's Adam): a relocation zeroes those of its
+// sources and of the relocated rows; an addition zeroes those of the added rows only, the sources keeping theirs.
+// Where the moments are zeroed, t restarts with them.
 
 #include "core/tensor.hpp"
 

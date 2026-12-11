@@ -7,9 +7,9 @@
 // optgs.cpp's learned optimizer in place of Adam (--optimizer optgs). LichtFeld renders, computes the loss and
 // backpropagates as usual, on the deferred backward path that leaves the gradients in AdamOptimizer's buffers; this
 // class takes the update step from them. The gradients of kViewsPerStep views add up before each step, as the model
-// was trained on. LichtFeld's Gaussians are the reference: before each step they are set into the optgs session (a
-// strategy may have moved them, MCMC's noise does every iteration, or densified them, as recorded in row_map()), and
-// the stepped values are written back.
+// was trained on. LichtFeld's Gaussians are the reference: before each step they are set into the optgs session (MCMC's
+// noise moves them after each step, and the strategy densifies them, as recorded in row_map()), and the stepped values
+// are written back.
 
 #include "optgs_library.hpp"
 #include "row_map.hpp"

@@ -156,6 +156,9 @@ namespace lfs::training {
         void set_external_step(std::function<bool(int iteration)> external_step) {
             external_step_ = std::move(external_step);
         }
+        [[nodiscard]] bool has_external_step() const { return static_cast<bool>(external_step_); }
+        // Whether the external step stepped at the last step() call (once every few views).
+        [[nodiscard]] bool external_stepped() const { return external_stepped_; }
         FastGSFusedAdamState prepare_fastgs_fused_adam(int iteration, cudaStream_t execution_stream = nullptr);
         void commit_fastgs_fused_adam(int iteration);
         void set_frozen_mask(lfs::core::Tensor mask);
@@ -308,6 +311,7 @@ namespace lfs::training {
         bool last_step_zeroed_gradients_ = false;
         std::function<bool(int)> external_step_;
         bool keep_gradients_ = false; // the external step did not step: zero_grad keeps the gradients
+        bool external_stepped_ = false;
         // Per-primitive [N, 2] uint8 storage holding uint16_t last-update step
         // for exact closed-form lazy Adam catch-up on sparse updates.
         lfs::core::Tensor lazy_last_step_;

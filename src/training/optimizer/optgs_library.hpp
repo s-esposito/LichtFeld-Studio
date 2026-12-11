@@ -5,7 +5,7 @@
 #pragma once
 
 // optgs.cpp's learned optimizer (https://github.com/s-esposito/optgs.cpp), loaded at run time: LichtFeld's build does
-// not depend on it. The C API's types below are copied from optgs.cpp's include/optgs.h at OPTGS_API_VERSION 1;
+// not depend on it. The C API's types below are copied from optgs.cpp's include/optgs.h at kApiVersion;
 // OptgsLibrary::load refuses a library of another version, so the copies always match the library in use.
 
 #include <cstddef>
@@ -59,12 +59,6 @@ namespace lfs::training::optgs {
         const float* sh = nullptr;
     };
 
-    // optgs_step_info
-    struct StepInfo {
-        uint32_t step = 0, n_active = 0;
-        float loss = 0.0f;
-    };
-
     // optgs_row_origin, for set_gaussians_device's per-row origin
     enum RowOrigin : uint8_t { ROW_KEPT = 0,
                                ROW_CHILD = 1,
@@ -78,8 +72,6 @@ namespace lfs::training::optgs {
         int (*model_load)(const char* gguf_path, Model** out);
         void (*model_free)(Model*);
         int (*session_create_optimizer)(const Model*, const GaussiansView* init, const RunParams*, Session** out);
-        uint32_t (*session_num_gaussians)(const Session*);
-        int (*session_last_step)(const Session*, StepInfo* out);
         int (*session_step_with_device_gradients)(Session*, const GaussiansView* grads);
         int (*session_read_gaussians_device)(const Session*, float* means, float* log_scales, float* quats_wxyz,
                                              float* logit_opacities, float* sh);
