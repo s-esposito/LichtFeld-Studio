@@ -1,0 +1,141 @@
+/* SPDX-FileCopyrightText: 2025 LichtFeld Studio Authors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+#include "optgs_library.hpp"
+
+#include <cstdlib>
+#include <format>
+#include <map>
+#include <mutex>
+#include <type_traits>
+
+#ifdef _WIN32
+#include <Windows.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace lfs::training::optgs {
+
+    namespace {
+        std::string env_or(const std::string& value, const char* name, const char* fallback) {
+            if (!value.empty())
+                return value;
+            if (const char* env = std::getenv(name); env && *env)
+                return env;
+            return fallback;
+        }
+
+        void* open_library(const std::string& path, std::string& error) {
+#ifdef _WIN32
+            void* handle = reinterpret_cast<void*>(LoadLibraryA(path.c_str()));
+            if (!handle)
+                error = std::format("error {}", GetLastError());
+#else
+            // RTLD_LOCAL: liboptgs.so's own dependencies (Slang, its static CUDA runtime) stay out of LichtFeld's
+            // symbol namespace.
+            void* handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+            if (!handle) {
+                const char* message = dlerror();
+                error = message ? message : "unknown error";
+            }
+#endif
+            return handle;
+        }
+
+        void* find_symbol(void* handle, const char* name) {
+#ifdef _WIN32
+            return reinterpret_cast<void*>(GetProcAddress(static_cast<HMODULE>(handle), name));
+#else
+            return dlsym(handle, name);
+#endif
+        }
+    } // namespace
+
+    std::expected<std::shared_ptr<OptgsLibrary>, std::string> OptgsLibrary::load(const std::string& requested) {
+        const std::string path = env_or(requested, "OPTGS_LIBRARY", "liboptgs.so");
+
+        // A library is loaded once per path and never unloaded: the CUDA state it creates lives as long as the
+        // process does.
+        static std::mutex mutex;
+        static std::map<std::string, std::shared_ptr<OptgsLibrary>> loaded;
+        std::lock_guard lock(mutex);
+        if (const auto it = loaded.find(path); it != loaded.end())
+            return it->second;
+
+        std::string error;
+        void* handle = open_library(path, error);
+        if (!handle)
+            return std::unexpected(std::format(
+                "optgs optimizer: cannot load '{}' ({}). Set --optgs-library or $OPTGS_LIBRARY to liboptgs.so from a "
+                "CUDA build of optgs.cpp with -DOPTGS_BUILD_SHARED=ON.",
+                path, error));
+
+        const auto version = reinterpret_cast<uint32_t (*)()>(find_symbol(handle, "optgs_api_version"));
+        if (!version)
+            return std::unexpected(std::format(
+                "optgs optimizer: '{}' predates optgs_api_version; rebuild it from an optgs.cpp checkout with API "
+                "version {}.",
+                path, kApiVersion));
+        if (const uint32_t v = version(); v != kApiVersion)
+            return std::unexpected(std::format(
+                "optgs optimizer: '{}' has API version {}, LichtFeld expects {}. Use a library built from a matching "
+                "optgs.cpp checkout.",
+                path, v, kApiVersion));
+
+        std::shared_ptr<OptgsLibrary> lib(new OptgsLibrary());
+        lib->handle_ = handle;
+        lib->path_ = path;
+        Api& a = lib->api_;
+        const char* missing = nullptr;
+        const auto bind = [&](auto& fn, const char* name) {
+            fn = reinterpret_cast<std::remove_reference_t<decltype(fn)>>(find_symbol(handle, name));
+            if (!fn && !missing)
+                missing = name;
+        };
+        a.api_version = version;
+        bind(a.status_str, "optgs_status_str");
+        bind(a.model_load, "optgs_model_load");
+        bind(a.model_free, "optgs_model_free");
+        bind(a.session_create_optimizer, "optgs_session_create_optimizer");
+        bind(a.session_num_gaussians, "optgs_session_num_gaussians");
+        bind(a.session_last_step, "optgs_session_last_step");
+        bind(a.session_step_with_device_gradients, "optgs_session_step_with_device_gradients");
+        bind(a.session_read_gaussians_device, "optgs_session_read_gaussians_device");
+        bind(a.session_set_gaussians_device, "optgs_session_set_gaussians_device");
+        bind(a.session_free, "optgs_session_free");
+        if (missing)
+            return std::unexpected(std::format("optgs optimizer: '{}' has no {}.", path, missing));
+
+        loaded.emplace(path, lib);
+        return lib;
+    }
+
+    std::string OptgsLibrary::status_text(const int status) const {
+        const char* text = api_.status_str ? api_.status_str(status) : nullptr;
+        return text ? text : std::format("status {}", status);
+    }
+
+    std::expected<std::unique_ptr<OptgsModel>, std::string> OptgsModel::load(std::shared_ptr<OptgsLibrary> library,
+                                                                             const std::string& requested) {
+        const std::string path = env_or(requested, "OPTGS_MODEL", "");
+        if (path.empty())
+            return std::unexpected("optgs optimizer: no model. Set --optgs-model or $OPTGS_MODEL to an optgs model "
+                                   "(.gguf).");
+        Model* model = nullptr;
+        if (const int status = library->api().model_load(path.c_str(), &model); status != OK)
+            return std::unexpected(std::format("optgs optimizer: cannot load the model '{}': {}.", path,
+                                               library->status_text(status)));
+        std::unique_ptr<OptgsModel> out(new OptgsModel());
+        out->library_ = std::move(library);
+        out->model_ = model;
+        return out;
+    }
+
+    OptgsModel::~OptgsModel() {
+        if (model_)
+            library_->api().model_free(model_);
+    }
+
+} // namespace lfs::training::optgs

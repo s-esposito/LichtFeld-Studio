@@ -671,6 +671,23 @@ set_tests_properties(lichtfeld_frame_tests PROPERTIES
     TIMEOUT 30
 )
 
+# optgs.cpp's library loader (CPU only: it loads liboptgs.so and a model, and touches no GPU)
+add_executable(lichtfeld_optgs_library_tests test_optgs_library.cpp
+    ${CMAKE_SOURCE_DIR}/src/training/optimizer/optgs_library.cpp)
+target_include_directories(lichtfeld_optgs_library_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/training/optimizer)
+target_link_libraries(lichtfeld_optgs_library_tests PRIVATE GTest::gtest_main ${CMAKE_DL_LIBS})
+set_target_properties(lichtfeld_optgs_library_tests PROPERTIES
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+)
+add_test(NAME lichtfeld_optgs_library_tests
+    COMMAND $<TARGET_FILE:lichtfeld_optgs_library_tests> --gtest_color=no
+)
+set_tests_properties(lichtfeld_optgs_library_tests PROPERTIES
+    LABELS "fast"
+    TIMEOUT 60
+)
+
 add_executable(lichtfeld_tls_distrust_tests test_tls_distrust.cpp)
 target_include_directories(lichtfeld_tls_distrust_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/core/include)
 target_link_libraries(lichtfeld_tls_distrust_tests PRIVATE GTest::gtest_main OpenSSL::SSL OpenSSL::Crypto)

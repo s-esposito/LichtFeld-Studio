@@ -339,6 +339,11 @@ namespace lfs::core {
             bool debug_python = false;                         // Start debugpy listener for plugin debugging
             int debug_python_port = 5678;                      // Port for debugpy listener
             std::string strategy = std::string(kStrategyMRNF); // Optimization strategy: mcmc, mrnf, igs+.
+            // The update step: "adam", or "optgs", optgs.cpp's learned optimizer (liboptgs.so, loaded at run time).
+            // The strategy still densifies.
+            std::string optimizer = "adam";
+            std::string optgs_library = ""; // liboptgs.so; empty: $OPTGS_LIBRARY, else liboptgs.so on the loader's path
+            std::string optgs_model = "";   // the optgs model (.gguf); empty: $OPTGS_MODEL
 
             // Mask parameters
             MaskMode mask_mode = MaskMode::None;      // Attention mask mode

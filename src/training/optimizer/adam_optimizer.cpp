@@ -392,6 +392,10 @@ namespace lfs::training {
         refresh_screen_share_buffer();
         const float* const ray_depth_camera = std::exchange(ray_depth_camera_, nullptr);
         const bool ray_depth_skipped = std::exchange(ray_depth_skip_, false);
+        if (external_step_) {
+            keep_gradients_ = !external_step_(iteration);
+            return;
+        }
         if (fused_step_iteration_ == iteration) {
             last_step_zeroed_gradients_ = true;
             return;
@@ -621,6 +625,8 @@ namespace lfs::training {
     }
 
     void AdamOptimizer::zero_grad(int /*iteration*/) {
+        if (std::exchange(keep_gradients_, false))
+            return;
         if (last_step_zeroed_gradients_) {
             last_step_zeroed_gradients_ = false;
             return;

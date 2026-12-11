@@ -35,6 +35,7 @@
 #include "losses/mask_loss.hpp"
 #include "losses/photometric_loss.hpp"
 #include "metrics/metrics.hpp"
+#include "optimizer/optgs_optimizer.hpp"
 #include "optimizer/scheduler.hpp"
 #include "progress.hpp"
 #include "project_snapshot_chapters.hpp"
@@ -1005,6 +1006,7 @@ namespace lfs::training {
         // Released once train() has built its loader, which then holds the decoders.
         std::future<std::unique_ptr<lfs::io::ImageDecoderWarmup>> image_decoder_warmup_;
         std::unique_ptr<IStrategy> strategy_;
+        std::unique_ptr<OptgsOptimizer> optgs_; // --optimizer optgs: steps in place of Adam
         // Hot-loop reads use params_ without locking. Active updates therefore
         // coalesce here and are installed only by the worker at safe boundaries.
         mutable std::mutex params_mutex_;

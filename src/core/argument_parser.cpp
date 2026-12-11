@@ -46,6 +46,9 @@ namespace lfs::core::args {
         constexpr std::array OPTIMIZATION_CLI_BINDINGS{
             OptimizationCliBinding{"--iter", "iterations", Integer, false, "; cannot be combined with --steps-scaler"},
             OptimizationCliBinding{"--strategy", "strategy", String, false, "; legacy aliases: mnrf, lfs"},
+            OptimizationCliBinding{"--optimizer", "optimizer", String},
+            OptimizationCliBinding{"--optgs-library", "optgs_library", String},
+            OptimizationCliBinding{"--optgs-model", "optgs_model", String},
             OptimizationCliBinding{"--sh-degree", "sh_degree", Integer},
             OptimizationCliBinding{"--sh-degree-interval", "sh_degree_interval", Integer},
             OptimizationCliBinding{"--morton-reorder-interval", "morton_reorder_interval", Integer},
@@ -840,6 +843,9 @@ namespace {
             ::args::Group training_group(parser, "TRAINING PARAMETERS:");
             ::args::ValueFlag<uint32_t> iterations(training_group, "iterations", lfs::core::args::optimization_cli_help("--iter"), {'i', "iter"});
             ::args::ValueFlag<std::string> strategy(training_group, "strategy", lfs::core::args::optimization_cli_help("--strategy"), {"strategy"});
+            ::args::ValueFlag<std::string> optimizer(training_group, "optimizer", lfs::core::args::optimization_cli_help("--optimizer"), {"optimizer"});
+            ::args::ValueFlag<std::string> optgs_library(training_group, "optgs_library", lfs::core::args::optimization_cli_help("--optgs-library"), {"optgs-library"});
+            ::args::ValueFlag<std::string> optgs_model(training_group, "optgs_model", lfs::core::args::optimization_cli_help("--optgs-model"), {"optgs-model"});
             ::args::ValueFlag<int> sh_degree(training_group, "sh_degree", lfs::core::args::optimization_cli_help("--sh-degree"), {"sh-degree"});
             ::args::ValueFlag<int> sh_degree_interval(training_group, "sh_degree_interval", lfs::core::args::optimization_cli_help("--sh-degree-interval"), {"sh-degree-interval"});
             ::args::ValueFlag<int> morton_reorder_interval(training_group, "morton_reorder_interval", lfs::core::args::optimization_cli_help("--morton-reorder-interval"), {"morton-reorder-interval"});
@@ -1796,6 +1802,9 @@ namespace {
                                         init_mesh_resolution_val = cli_option_present({"--init-mesh-resolution"}) ? std::optional<int>(::args::get(init_mesh_resolution)) : std::optional<int>(),
                                         noise_infill_mesh_val = cli_option_present({"--noise-infill-mesh"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(noise_infill_mesh)))) : std::optional<std::string>(),
                                         strategy_val = cli_option_present({"--strategy"}) ? std::optional<std::string>(::args::get(strategy)) : std::optional<std::string>(),
+                                        optimizer_val = cli_option_present({"--optimizer"}) ? std::optional<std::string>(::args::get(optimizer)) : std::optional<std::string>(),
+                                        optgs_library_val = cli_option_present({"--optgs-library"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_library)))) : std::optional<std::string>(),
+                                        optgs_model_val = cli_option_present({"--optgs-model"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_model)))) : std::optional<std::string>(),
                                         timelapse_images_val = cli_option_present({"--timelapse-images"}) ? std::optional<std::vector<std::string>>(::args::get(timelapse_images)) : std::optional<std::vector<std::string>>(),
                                         timelapse_every_val = cli_option_present({"--timelapse-every"}) ? std::optional<int>(::args::get(timelapse_every)) : std::optional<int>(),
                                         // Sparsity parameters
@@ -2006,6 +2015,9 @@ namespace {
                 setVal(init_extent_val, opt.init_extent);
                 setVal(init_mesh_resolution_val, opt.init_mesh_resolution);
                 setVal(noise_infill_mesh_val, opt.noise_infill_mesh);
+                setVal(optimizer_val, opt.optimizer);
+                setVal(optgs_library_val, opt.optgs_library);
+                setVal(optgs_model_val, opt.optgs_model);
                 setVal(strategy_val, opt.strategy);
                 setVal(timelapse_images_val, ds.timelapse_images);
                 setVal(timelapse_every_val, ds.timelapse_every);
@@ -2183,6 +2195,9 @@ namespace {
                 note_opt("init_mesh_resolution", init_mesh_resolution_val.has_value());
                 note_opt("noise_infill_mesh", noise_infill_mesh_val.has_value());
                 note_opt("strategy", strategy_val.has_value());
+                note_opt("optimizer", optimizer_val.has_value());
+                note_opt("optgs_library", optgs_library_val.has_value());
+                note_opt("optgs_model", optgs_model_val.has_value());
                 note_opt("popspa_target_count", popspa_target_count_val.has_value());
                 note_opt("perf_bench", perf_bench_flag);
                 note_opt("perf_bench_warmup", perf_bench_warmup_val.has_value());

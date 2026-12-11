@@ -624,6 +624,21 @@ namespace lfs::core::param {
                          "strategy", "Strategy", d.strategy,
                          "Optimization strategy: mcmc, mrnf, or igs+")
             .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
+            .string_prop(&OptimizationParameters::optimizer,
+                         "optimizer", "Optimizer", d.optimizer,
+                         "Update step: adam, or optgs (optgs.cpp's learned optimizer, liboptgs.so)")
+            .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
+            .string_prop(&OptimizationParameters::optgs_library,
+                         "optgs_library", "optgs Library", d.optgs_library,
+                         "liboptgs.so for the optgs optimizer; empty: $OPTGS_LIBRARY, else the loader's path")
+            .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
+            .string_prop(&OptimizationParameters::optgs_model,
+                         "optgs_model", "optgs Model", d.optgs_model,
+                         "The optgs model (.gguf) for the optgs optimizer; empty: $OPTGS_MODEL")
+            .flags(PROP_NEEDS_RESTART)
 
             // Shared densification parameters
             .all_strategies()

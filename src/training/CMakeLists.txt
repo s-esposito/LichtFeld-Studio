@@ -92,6 +92,8 @@ add_subdirectory(depth_anchor)
 # Optimizer sources
 set(TRAINING_NEW_SOURCES
     optimizer/adam_optimizer.cpp
+    optimizer/optgs_library.cpp
+    optimizer/optgs_optimizer.cpp
     sh_value_codec.cpp
     sh_value_storage.cpp
     morton_reorder.cpp
@@ -183,6 +185,7 @@ target_link_libraries(lfs_training
         lfs_event_bridge        # Shared event bridge for cross-module singletons
         lfs_training_kernels    # LibTorch-free SSIM kernels
         fastlfs_backend         # LibTorch-free FastGS rasterization and optimizer kernels
+        ${CMAKE_DL_LIBS}        # dlopen of liboptgs.so (optimizer/optgs_library.cpp)
         gsplat_backend_lfs      # LibTorch-free gsplat rasterization backend
     PRIVATE
         lfs_depth_anchor        # Shared depth-anchor fit + sidecar cache

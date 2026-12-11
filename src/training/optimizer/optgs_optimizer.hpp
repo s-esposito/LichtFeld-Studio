@@ -1,0 +1,62 @@
+/* SPDX-FileCopyrightText: 2025 LichtFeld Studio Authors
+ *
+ * SPDX-License-Identifier: GPL-3.0-or-later */
+
+#pragma once
+
+// optgs.cpp's learned optimizer in place of Adam (--optimizer optgs). LichtFeld renders, computes the loss and
+// backpropagates as usual, on the deferred backward path that leaves the gradients in AdamOptimizer's buffers; this
+// class takes the update step from them. The gradients of kViewsPerStep views add up before each step, as the model
+// was trained on. LichtFeld's Gaussians are the reference: before each step they are set into the optgs session (a
+// strategy may have moved them, MCMC's noise does every iteration), and the stepped values are written back.
+
+#include "optgs_library.hpp"
+
+#include "core/tensor.hpp"
+
+#include <expected>
+#include <memory>
+#include <string>
+
+namespace lfs::core {
+    class SplatData;
+}
+
+namespace lfs::training {
+
+    class AdamOptimizer;
+
+    class OptgsOptimizer {
+    public:
+        static constexpr int kViewsPerStep = 8; // the model was trained on the gradient summed over 8 views
+
+        // Loads the library and the model (OptgsLibrary, OptgsModel). The session is created at the first step, on
+        // the Gaussians as they are then.
+        static std::expected<std::unique_ptr<OptgsOptimizer>, std::string> create(const std::string& library_path,
+                                                                                  const std::string& model_path);
+        ~OptgsOptimizer();
+
+        // In place of Adam's step, after one view's backward added its gradient. Returns true when it stepped (every
+        // kViewsPerStep views), false while the gradients accumulate: the caller must then keep them.
+        // On a failure it returns true (the gradients may be cleared) and error() says why.
+        bool step(lfs::core::SplatData& model, AdamOptimizer& gradients);
+
+        // The last failure, or empty. Training stops on one.
+        const std::string& error() const { return error_; }
+        int steps_done() const { return steps_done_; }
+
+    private:
+        OptgsOptimizer() = default;
+        std::string run_step(lfs::core::SplatData& model, AdamOptimizer& gradients);
+
+        std::unique_ptr<optgs::OptgsModel> model_;
+        optgs::Session* session_ = nullptr;
+        int views_ = 0;
+        int steps_done_ = 0;
+        std::string error_;
+        // Scratch in optgs's layout, reused between steps while the count stays.
+        lfs::core::Tensor rows_, origin_; // identity source and KEPT origins for set_gaussians
+        lfs::core::Tensor out_means_, out_scales_, out_quats_, out_opacities_, out_sh_;
+    };
+
+} // namespace lfs::training

@@ -67,6 +67,7 @@
 #include "noise_infill.hpp"
 #include "normal_auto_generate.hpp"
 #include "optimizer/adam_optimizer.hpp"
+#include "optimizer/optgs_optimizer.hpp"
 #include "preprocessing/lens_priors.hpp"
 #include "python/runner.hpp"
 #include "rasterization/fast_rasterizer.hpp"
@@ -199,6 +200,53 @@ namespace lfs::training {
     }
 
     namespace {
+        // --optimizer optgs (optimizer/optgs_optimizer.hpp): what it cannot run with yet, as a reason, or empty.
+        std::string optgs_unsupported(const lfs::core::param::TrainingParameters& params) {
+            const auto& opt = params.optimization;
+            if (lfs::core::param::canonical_strategy_name(opt.strategy) != lfs::core::param::kStrategyMCMC)
+                return std::format("it runs with --strategy mcmc only for now (got {})", opt.strategy);
+            if (opt.gut)
+                return "it needs the FastGS rasterizer, without --gut";
+            if (params.temporal_training)
+                return "temporal training is not supported";
+            if (opt.enable_sparsity)
+                return "sparsity (PopSpa) is not supported";
+            if (opt.use_bilateral_grid || opt.ppisp_active() || opt.pose_opt || opt.use_depth_loss ||
+                opt.use_normal_loss)
+                return "appearance models, pose optimization and depth or normal losses are not supported";
+            return {};
+        }
+
+        // The settings optgs's model was trained for, applied over the user's with a log line for each change: the
+        // gradient of the image loss alone (no regularizers), every SH degree from the start, fixed cameras, and, until
+        // densification is passed to the session, no densification.
+        void apply_optgs_settings(lfs::core::param::OptimizationParameters& opt) {
+            const auto set = [](auto& field, auto value, const char* name) {
+                if (field == value)
+                    return;
+                LOG_INFO("optgs optimizer: {} {} -> {}", name, field, value);
+                field = value;
+            };
+            set(opt.opacity_reg, 0.0f, "opacity_reg");
+            set(opt.scale_reg, 0.0f, "scale_reg");
+            set(opt.erank_reg, 0.0f, "erank_reg");
+            set(opt.dc_reg, 0.0f, "dc_reg");
+            set(opt.sh_rest_reg, 0.0f, "sh_rest_reg");
+            set(opt.vis_opacity_entropy_reg, 0.0f, "vis_opacity_entropy_reg");
+            set(opt.sky_nullspace_reg, 0.0f, "sky_nullspace_reg");
+            set(opt.depth_coherence_reg, 0.0f, "depth_coherence_reg");
+            set(opt.thin_structure_weight, 0.0f, "thin_structure_weight");
+            set(opt.gradient_loss_weight, 0.0f, "gradient_loss_weight");
+            set(opt.densify_structure_weight, 0.0f, "densify_structure_weight");
+            set(opt.color_variance_weight, 0.0f, "color_variance_weight");
+            set(opt.sh_degree_interval, size_t{1}, "sh_degree_interval");
+            // The model was trained on fixed cameras.
+            set(opt.calibration_correction, false, "calibration_correction");
+            // Densification with optgs is plan milestone T2: until then none (start <= stop keeps the project valid).
+            set(opt.start_refine, size_t{0}, "start_refine");
+            set(opt.stop_refine, size_t{0}, "stop_refine");
+        }
+
         // Extra free VRAM densification keeps after each recovered OOM.
         constexpr size_t kOomRecoveryReserveBytes = size_t{256} << 20;
         // Longest pause between retries of a step that keeps running out of VRAM.
@@ -4206,6 +4254,16 @@ namespace lfs::training {
         if (const auto validation_error = params.validate(); !validation_error.empty()) {
             return std::unexpected("Invalid training parameters: " + validation_error);
         }
+        std::unique_ptr<OptgsOptimizer> optgs;
+        if (params.optimization.optimizer == "optgs") {
+            if (auto unsupported = optgs_unsupported(params); !unsupported.empty())
+                return std::unexpected("optgs optimizer: " + unsupported);
+            // Loaded first, before the dataset: a missing or wrong library is reported at once.
+            auto created = OptgsOptimizer::create(params.optimization.optgs_library, params.optimization.optgs_model);
+            if (!created)
+                return std::unexpected(created.error());
+            optgs = std::move(*created);
+        }
         if (params.optimization.bg_mode == lfs::core::param::BackgroundMode::Image) {
             if (params.optimization.bg_image_path.empty()) {
                 return std::unexpected(
@@ -4239,6 +4297,9 @@ namespace lfs::training {
 
         try {
             params_ = with_colors_only(params);
+            optgs_ = std::move(optgs);
+            if (optgs_)
+                apply_optgs_settings(params_.optimization);
             params_.optimization.bg_modulation =
                 (params_.optimization.bg_mode == lfs::core::param::BackgroundMode::Modulation);
             if (params_.optimization.colors_only)
@@ -4437,6 +4498,13 @@ namespace lfs::training {
             // Re-initialize strategy with new parameters
             strategy_->set_training_dataset(train_dataset_);
             strategy_->initialize(get_runtime_optimization_params());
+            if (optgs_) {
+                // Adam's step becomes optgs's: the strategy calls it as before, and its zero_grad keeps the
+                // gradients while they add up over a step's views.
+                strategy_->get_optimizer().set_external_step([this](int) {
+                    return optgs_->step(strategy_->get_model(), strategy_->get_optimizer());
+                });
+            }
             apply_frozen_ranges_to_optimizer(
                 splat,
                 strategy_->get_optimizer(),
@@ -10878,7 +10946,8 @@ namespace lfs::training {
                                                             iter,
                                                             fused_extra_gradients,
                                                             tile_grad_depth,
-                                                            tile_grad_normal, in_popspa || temporal_fastgs, color_variance,
+                                                            tile_grad_normal, in_popspa || temporal_fastgs || optgs_,
+                                                            color_variance,
                                                             temporal_fastgs ? &batch.fastgs_temporal_gradients : nullptr);
                                     fused_extra_gradients.sky_render_alpha = nullptr;
                                     fused_extra_gradients.sky_render_alpha_h = 0;
@@ -11294,6 +11363,16 @@ namespace lfs::training {
                                 popspa_completed_iteration_.store(iter, std::memory_order_release);
                             } else {
                                 strategy_->step(iter);
+                                if (optgs_ && !optgs_->error().empty()) {
+                                    return lfs::make_error(lfs::ErrorInit{
+                                        .code = lfs::ErrorCode::Internal,
+                                        .domain = lfs::ErrorDomain::Training,
+                                        .user_message = optgs_->error(),
+                                        .detail = std::format("at iteration {}, after {} optgs steps", iter,
+                                                              optgs_->steps_done()),
+                                        .detection = LFS_SOURCE_SITE_CURRENT(),
+                                    });
+                                }
                                 enforce_model_flatness(
                                     model, step_params.max_flatness_ratio, training_stream_,
                                     step_flat_mask, planarity_gated_flatness);
