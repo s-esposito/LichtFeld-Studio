@@ -1039,6 +1039,19 @@ namespace lfs::core {
                                          f);
                 f(std::string_view{"cropbox_lr_scale"}, opt.cropbox_lr_scale, 1.0f);
             }
+
+            // Runs visit(f) and gives each visited field its value, returning the fields it changed.
+            template <class Visit>
+            std::vector<SettingChange> apply_visited(Visit&& visit) {
+                std::vector<SettingChange> out;
+                visit([&](const std::string_view prop, auto& field, const auto value) {
+                    if (field != value) {
+                        field = value;
+                        out.push_back({prop, value});
+                    }
+                });
+                return out;
+            }
         } // namespace
 
         int views_per_update(const OptimizationParameters& opt) {
@@ -1048,15 +1061,7 @@ namespace lfs::core {
         }
 
         std::vector<SettingChange> align_refinement_to_updates(OptimizationParameters& opt) {
-            std::vector<SettingChange> out;
-            visit_aligned_refinement(opt, views_per_update(opt), [&](const std::string_view prop, auto& field,
-                                                                     const auto value) {
-                if (field != value) {
-                    field = value;
-                    out.push_back({prop, value});
-                }
-            });
-            return out;
+            return apply_visited([&](auto&& f) { visit_aligned_refinement(opt, views_per_update(opt), f); });
         }
 
         std::vector<SettingChange> optgs_conflicts(const OptimizationParameters& opt) {
@@ -1082,14 +1087,7 @@ namespace lfs::core {
         }
 
         std::vector<SettingChange> apply_optgs_settings(OptimizationParameters& opt) {
-            std::vector<SettingChange> out;
-            visit_optgs_settings(opt, [&](const std::string_view prop, auto& field, const auto value) {
-                if (field != value) {
-                    field = value;
-                    out.push_back({prop, value});
-                }
-            });
-            return out;
+            return apply_visited([&](auto&& f) { visit_optgs_settings(opt, f); });
         }
 
         std::string OptimizationParameters::validate() const {
