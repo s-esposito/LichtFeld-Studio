@@ -72,6 +72,14 @@ namespace lfs::training {
             origin_.index_put_(rows, filled(rows.numel(), Fresh));
         }
 
+        // Row tensors to permute with the model's rows (a Morton reorder, through IStrategy::for_each_gaussian_row):
+        // a row moved keeps its source and origin.
+        template <typename Visit>
+        void for_each_row_tensor(Visit&& visit) {
+            visit(source_);
+            visit(origin_);
+        }
+
         const lfs::core::Tensor& source() const { return source_; }
         const lfs::core::Tensor& origin() const { return origin_; }
 

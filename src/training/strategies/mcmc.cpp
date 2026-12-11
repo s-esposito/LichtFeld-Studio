@@ -885,6 +885,8 @@ namespace lfs::training {
         visit(_error_score_max);
         if (_temporal_motion)
             _temporal_motion->for_each_row_tensor(visit);
+        if (_row_map)
+            _row_map->for_each_row_tensor(visit);
     }
 
     bool MCMC::is_refining(int iter) const {
