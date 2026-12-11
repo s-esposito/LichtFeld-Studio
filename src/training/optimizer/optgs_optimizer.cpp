@@ -144,22 +144,20 @@ namespace lfs::training {
             if (const int st = api.session_create_optimizer(model_->get(), &init, &params, &session_); st != optgs::OK)
                 return std::format("optgs optimizer: creating the session failed: {}", text(st));
         } else {
-            if (api.session_num_gaussians(session_) != n)
-                return std::format("optgs optimizer: the model went from {} to {} Gaussians; densification with "
-                                   "optgs is not implemented yet",
-                                   api.session_num_gaussians(session_), n);
-            // The model may have moved since the last step (MCMC's noise): set its values, each row keeping its own
-            // optimizer state.
-            if (ensure(rows_, TensorShape({n}), DataType::Int32))
-                rows_ = Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int32);
-            if (ensure(origin_, TensorShape({n}), DataType::UInt8))
-                origin_ = Tensor::zeros(TensorShape({n}), Device::CUDA, DataType::UInt8); // ROW_KEPT
+            if (row_map_.size() != n)
+                return std::format("optgs optimizer: the model has {} Gaussians, but the densifier's changes account "
+                                   "for {}: something changed the rows without recording them",
+                                   n, row_map_.size());
+            // The values may have changed since the last step (MCMC's noise moves the means every iteration), and the
+            // rows with them (densification): set them, the optimizer state following the rows along the map.
+            const Tensor origin = row_map_.origin().to(DataType::UInt8);
             const optgs::GaussiansView set = values.view();
-            if (const int st = api.session_set_gaussians_device(session_, &set, rows_.ptr<int32_t>(),
-                                                                origin_.ptr<uint8_t>(), 0);
+            if (const int st = api.session_set_gaussians_device(session_, &set, row_map_.source().ptr<int32_t>(),
+                                                                origin.ptr<uint8_t>(), 0);
                 st != optgs::OK)
                 return std::format("optgs optimizer: setting the Gaussians failed: {}", text(st));
         }
+        row_map_.reset(n);
 
         const Rows grads = gradient_rows(model, gradients);
         const optgs::GaussiansView g = grads.view();

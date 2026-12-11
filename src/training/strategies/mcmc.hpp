@@ -8,6 +8,7 @@
 #include "core/tensor.hpp"
 #include "istrategy.hpp"
 #include "optimizer/adam_optimizer.hpp"
+#include "optimizer/row_map.hpp"
 #include "optimizer/scheduler.hpp"
 #include <cassert>
 #include <limits>
@@ -72,6 +73,10 @@ namespace lfs::training {
         void set_optimization_params(const lfs::core::param::OptimizationParameters& params) override;
         void restart_mean_lr() override;
 
+        // Records each change of the rows (relocation, appended copies, removal) into map, or none when null. Not
+        // owned.
+        void set_row_map(RowMap* map) { _row_map = map; }
+
         // Exposed for testing
         int add_new_gs_test() { return add_new_gs(); }
         int add_new_gs_with_indices_test(const lfs::core::Tensor& sampled_idxs);
@@ -108,6 +113,7 @@ namespace lfs::training {
         std::unique_ptr<TemporalMotionState> _temporal_motion;
         std::unique_ptr<ExponentialLR> _scheduler;
         lfs::core::SplatData* _splat_data = nullptr; // Scene-owned
+        RowMap* _row_map = nullptr;
         std::unique_ptr<const lfs::core::param::OptimizationParameters> _params;
 
         static constexpr float NOISE_LR = 5e5f;

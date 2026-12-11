@@ -8,9 +8,11 @@
 // backpropagates as usual, on the deferred backward path that leaves the gradients in AdamOptimizer's buffers; this
 // class takes the update step from them. The gradients of kViewsPerStep views add up before each step, as the model
 // was trained on. LichtFeld's Gaussians are the reference: before each step they are set into the optgs session (a
-// strategy may have moved them, MCMC's noise does every iteration), and the stepped values are written back.
+// strategy may have moved them, MCMC's noise does every iteration, or densified them, as recorded in row_map()), and
+// the stepped values are written back.
 
 #include "optgs_library.hpp"
+#include "row_map.hpp"
 
 #include "core/tensor.hpp"
 
@@ -45,6 +47,10 @@ namespace lfs::training {
         const std::string& error() const { return error_; }
         int steps_done() const { return steps_done_; }
 
+        // Where the densifier records how it changes the rows between steps (MCMC::set_row_map). Empty, and
+        // ignored, until the first step.
+        RowMap& row_map() { return row_map_; }
+
     private:
         OptgsOptimizer() = default;
         std::string run_step(lfs::core::SplatData& model, AdamOptimizer& gradients);
@@ -54,8 +60,8 @@ namespace lfs::training {
         int views_ = 0;
         int steps_done_ = 0;
         std::string error_;
+        RowMap row_map_;
         // Scratch in optgs's layout, reused between steps while the count stays.
-        lfs::core::Tensor rows_, origin_; // identity source and KEPT origins for set_gaussians
         lfs::core::Tensor out_means_, out_scales_, out_quats_, out_opacities_, out_sh_;
     };
 

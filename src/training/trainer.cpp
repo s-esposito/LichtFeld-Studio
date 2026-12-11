@@ -75,6 +75,7 @@
 #include "rasterization/gsplat/Ops.h"
 #include "rasterization/gsplat_rasterizer.hpp"
 #include "strategies/istrategy.hpp"
+#include "strategies/mcmc.hpp"
 #include "strategies/strategy_factory.hpp"
 #include "strategies/strategy_utils.hpp"
 #include "training/kernels/camera_loss_heatmap.cuh"
@@ -218,8 +219,7 @@ namespace lfs::training {
         }
 
         // The settings optgs's model was trained for, applied over the user's with a log line for each change: the
-        // gradient of the image loss alone (no regularizers), every SH degree from the start, fixed cameras, and, until
-        // densification is passed to the session, no densification.
+        // gradient of the image loss alone (no regularizers), every SH degree from the start, and fixed cameras.
         void apply_optgs_settings(lfs::core::param::OptimizationParameters& opt) {
             const auto set = [](auto& field, auto value, const char* name) {
                 if (field == value)
@@ -242,9 +242,6 @@ namespace lfs::training {
             set(opt.sh_degree_interval, size_t{1}, "sh_degree_interval");
             // The model was trained on fixed cameras.
             set(opt.calibration_correction, false, "calibration_correction");
-            // Densification with optgs is plan milestone T2: until then none (start <= stop keeps the project valid).
-            set(opt.start_refine, size_t{0}, "start_refine");
-            set(opt.stop_refine, size_t{0}, "stop_refine");
         }
 
         // Extra free VRAM densification keeps after each recovered OOM.
@@ -4504,6 +4501,9 @@ namespace lfs::training {
                 strategy_->get_optimizer().set_external_step([this](int) {
                     return optgs_->step(strategy_->get_model(), strategy_->get_optimizer());
                 });
+                // optgs_unsupported() lets MCMC alone through.
+                if (auto* mcmc = dynamic_cast<MCMC*>(strategy_.get()))
+                    mcmc->set_row_map(&optgs_->row_map());
             }
             apply_frozen_ranges_to_optimizer(
                 splat,
