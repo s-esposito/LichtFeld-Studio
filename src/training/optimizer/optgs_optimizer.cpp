@@ -21,6 +21,10 @@ namespace lfs::training {
     using lfs::core::Tensor;
     using lfs::core::TensorShape;
 
+    static_assert(RowMap::Kept == optgs::ROW_KEPT && RowMap::Child == optgs::ROW_CHILD &&
+                      RowMap::Fresh == optgs::ROW_FRESH && RowMap::New == optgs::ROW_NEW,
+                  "RowMap's origins are optgs_row_origin's");
+
     namespace {
         // Gaussians in optgs's layout (optgs_gaussians_view), contiguous fp32 on the GPU: means [n,3], log scales
         // [n,3], quaternions WXYZ [n,4], logit opacities [n], sh [n,3,1+rest] channel-major with the DC term first.
@@ -188,6 +192,13 @@ namespace lfs::training {
         if (rest > 0) {
             const Tensor all = Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int64);
             sh_value::scatter_canonical_into_shN(model, all, sh.slice(1, 1, 1 + rest).contiguous());
+        }
+        // optgs steps every row (RunParams::active_only 0), soft-deleted ones too. A deleted row stays dead by its zero
+        // rotation until MCMC relocates onto it: keep it zero.
+        if (model.has_deleted_mask()) {
+            const Tensor deleted = model.deleted().slice(0, 0, n).nonzero().squeeze(-1);
+            if (deleted.numel() > 0)
+                model.rotation_raw().index_put_(deleted, Tensor::zeros(TensorShape({deleted.numel(), 4u}), Device::CUDA));
         }
         return {};
     }

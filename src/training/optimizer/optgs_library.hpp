@@ -16,7 +16,7 @@
 
 namespace lfs::training::optgs {
 
-    inline constexpr uint32_t kApiVersion = 1; // OPTGS_API_VERSION these declarations match
+    inline constexpr uint32_t kApiVersion = 2; // OPTGS_API_VERSION these declarations match
 
     // optgs_status
     enum Status : int {
@@ -42,8 +42,11 @@ namespace lfs::training::optgs {
         int device = 0;
         uint32_t num_steps = 0; // unused by an optimizer-only session
         uint64_t seed = 0;
-        float eps2d = 0.0f; // unused by an optimizer-only session (it renders nothing)
+        float eps2d = 0.0f;       // unused by an optimizer-only session (it renders nothing)
+        uint32_t knn_every = 0;   // steps between neighbour searches; 0: 100
+        uint32_t active_only = 0; // 0: every Gaussian stepped (optgs's fastest setting); else only those with a gradient
     };
+    static_assert(sizeof(RunParams) == 40, "optgs_run_params of API version 2");
 
     // optgs_gaussians_view: means [n,3], log scales [n,3], quaternions [n,4] WXYZ, logit opacities [n],
     // sh [n,3,(sh_degree+1)^2] channel-major. Host or (the *_device calls) CUDA device memory.
@@ -65,7 +68,8 @@ namespace lfs::training::optgs {
     // optgs_row_origin, for set_gaussians_device's per-row origin
     enum RowOrigin : uint8_t { ROW_KEPT = 0,
                                ROW_CHILD = 1,
-                               ROW_FRESH = 2 };
+                               ROW_FRESH = 2,
+                               ROW_NEW = 3 };
 
     // The calls the optimizer uses, resolved from the library.
     struct Api {

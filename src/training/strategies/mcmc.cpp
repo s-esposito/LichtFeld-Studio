@@ -387,7 +387,7 @@ namespace lfs::training {
         if (_temporal_motion)
             _temporal_motion->relocate(sampled_idxs, dead_indices, inherited_motion, reset_motion);
         if (_row_map)
-            _row_map->copy(sampled_idxs, dead_indices);
+            _row_map->relocate(sampled_idxs, dead_indices);
 
         if (_splat_data->has_deleted_mask()) {
             set_deleted_mask_rows(*_splat_data, dead_indices, false);
@@ -423,9 +423,8 @@ namespace lfs::training {
             static_cast<size_t>(_splat_data->size()));
         if (_temporal_motion)
             _temporal_motion->append_copies(inherited_motion);
-        // The copies start without the sources' state, as optgs's own MCMC adds them.
         if (_row_map)
-            _row_map->append(sampled_idxs.numel());
+            _row_map->append_copies(sampled_idxs);
     }
 
     int MCMC::add_new_gs() {

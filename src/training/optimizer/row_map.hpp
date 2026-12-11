@@ -8,8 +8,18 @@
 // (--optimizer optgs, optgs_optimizer.hpp). A densifier records each change it makes to the rows; at its next step
 // the optimizer carries its state along the map, then resets it. On the GPU, int32 per row:
 //   source  the row it comes from at the mark, or -1;
-//   origin  optgs's optgs_row_origin: KEPT (that row, kept or moved: all its state), CHILD (made from it: its state
-//           with the moments zero) or FRESH (no source: state zero).
+//   origin  optgs's optgs_row_origin, which says what the row takes of its source's two kinds of state, the latent
+//           state (optgs's learned per-row vector) and the Adam state (the moments m, v and the step t of the gradient
+//           normalization):
+//             KEPT   both (that row, kept or moved);
+//             CHILD  the latent state and t; the moments zero;
+//             NEW    t; a fresh random latent state, the moments zero;
+//             FRESH  nothing (no source): everything zero.
+//
+// MCMC's copies: the latent state of a relocated copy is its source's, an added copy's is new (random). The Adam
+// state follows the reference MCMC (gsplat's relocate and sample_add, LichtFeld's Adam), whose step goes on for
+// every row: a relocation zeroes the moments of its sources and of the relocated rows; an addition zeroes those of
+// the added rows only, the sources keeping theirs.
 
 #include "core/tensor.hpp"
 
@@ -21,7 +31,8 @@ namespace lfs::training {
     public:
         enum Origin : int32_t { Kept = 0,
                                 Child = 1,
-                                Fresh = 2 };
+                                Fresh = 2,
+                                New = 3 };
 
         // n rows, each its own source, kept.
         void reset(size_t n) {
@@ -32,37 +43,52 @@ namespace lfs::training {
         bool empty() const { return !source_.is_valid(); }
         size_t size() const { return source_.is_valid() ? source_.numel() : 0; }
 
-        // Rows `to` take the values of rows `from` (int64, the same length), and with them their state: MCMC's
-        // relocation of dead rows onto live ones.
-        void copy(const lfs::core::Tensor& from, const lfs::core::Tensor& to) {
+        // Rows `to` become copies of rows `from` (int64, the same length; MCMC's relocation of dead rows onto live
+        // ones): copies and sources CHILD of the sources.
+        void relocate(const lfs::core::Tensor& from, const lfs::core::Tensor& to) {
             if (empty() || from.numel() == 0)
                 return;
-            source_.index_put_(to, source_.index_select(0, from));
-            origin_.index_put_(to, origin_.index_select(0, from));
+            const lfs::core::Tensor source = source_.index_select(0, from);
+            const lfs::core::Tensor child = derived(from, Child);
+            source_.index_put_(to, source);
+            origin_.index_put_(to, child);
+            origin_.index_put_(from, child);
         }
 
-        // count new rows at the end, with no state carried.
-        void append(size_t count) {
-            using namespace lfs::core;
-            if (empty() || count == 0)
+        // New rows at the end, a copy of each of rows `from` (int64; MCMC's added Gaussians): the copies NEW from the
+        // sources. The sources keep everything.
+        void append_copies(const lfs::core::Tensor& from) {
+            if (empty() || from.numel() == 0)
                 return;
-            source_ = Tensor::cat({source_, Tensor::full(TensorShape({count}), -1.0f, Device::CUDA, DataType::Int32)}, 0);
-            origin_ = Tensor::cat({origin_, Tensor::full(TensorShape({count}), float(Fresh), Device::CUDA, DataType::Int32)}, 0);
+            source_ = lfs::core::Tensor::cat({source_, source_.index_select(0, from)}, 0);
+            origin_ = lfs::core::Tensor::cat({origin_, derived(from, New)}, 0);
         }
 
         // Rows (int64) whose state is dropped: deleted rows, kept in place until something takes them.
         void clear(const lfs::core::Tensor& rows) {
-            using namespace lfs::core;
             if (empty() || rows.numel() == 0)
                 return;
-            source_.index_put_(rows, Tensor::full(TensorShape({rows.numel()}), -1.0f, Device::CUDA, DataType::Int32));
-            origin_.index_put_(rows, Tensor::full(TensorShape({rows.numel()}), float(Fresh), Device::CUDA, DataType::Int32));
+            source_.index_put_(rows, filled(rows.numel(), -1));
+            origin_.index_put_(rows, filled(rows.numel(), Fresh));
         }
 
         const lfs::core::Tensor& source() const { return source_; }
         const lfs::core::Tensor& origin() const { return origin_; }
 
     private:
+        static lfs::core::Tensor filled(size_t n, int32_t value) {
+            using namespace lfs::core;
+            return Tensor::full(TensorShape({n}), float(value), Device::CUDA, DataType::Int32);
+        }
+
+        // The origin of a row derived (CHILD or NEW) from each of rows `rows`: `as`, or the row's own when it is FRESH
+        // or NEW (no latent state to copy yet: FRESH stays without source, NEW draws again). Fresh < New.
+        lfs::core::Tensor derived(const lfs::core::Tensor& rows, Origin as) const {
+            const lfs::core::Tensor origin = origin_.index_select(0, rows);
+            const size_t n = rows.numel();
+            return lfs::core::Tensor::where(origin.ge(filled(n, Fresh)), origin, filled(n, as));
+        }
+
         lfs::core::Tensor source_, origin_;
     };
 
