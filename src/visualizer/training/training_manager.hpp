@@ -178,6 +178,7 @@ namespace lfs::vis {
         void setSaveSteps(std::vector<size_t> save_steps);
         const char* getStrategyType() const;
         bool isGutEnabled() const;
+        bool usesOptgs() const;
 
         // Time tracking
         float getElapsedSeconds() const;

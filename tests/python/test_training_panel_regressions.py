@@ -3133,3 +3133,116 @@ def test_training_profile_selector_switches_sfm_and_lidar_and_refreshes_ui(
     assert profile_pos > strategy_pos
     assert '<option value="sfm"' in rml
     assert '<option value="lidar"' in rml
+
+
+class _OptgsParams:
+    """Registry-backed params reduced to what choosing the optimizer touches."""
+
+    def __init__(self, **values):
+        self.values = {"optimizer": "adam", "sh_degree": 2, "use_depth_loss": True,
+                       "opacity_reg": 0.01, "refine_every": 100,
+                       "optgs_library": "", "optgs_model": "", **values}
+
+    def has_params(self):
+        return True
+
+    def __getattr__(self, name):
+        try:
+            return self.__dict__["values"][name]
+        except KeyError:
+            raise AttributeError(name) from None
+
+    def get(self, prop):
+        return self.values[prop]
+
+    def set(self, prop, value):
+        self.values[prop] = value
+
+    def prop_info(self, prop):
+        return {"name": {"sh_degree": "SH Degree", "use_depth_loss": "Depth Loss"}.get(prop, prop)}
+
+    def optgs_conflicts(self):
+        out = {}
+        if self.values["use_depth_loss"]:
+            out["use_depth_loss"] = False
+        if self.values["sh_degree"] != 3:
+            out["sh_degree"] = 3
+        return out
+
+    def optgs_settings(self):
+        wanted = {"opacity_reg": 0.0, "refine_every": 104}
+        return {k: v for k, v in wanted.items() if self.values[k] != v}
+
+
+def _optgs_panel(module, monkeypatch, tmp_path, params):
+    monkeypatch.setenv("LFS_RESOLVED_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(module.lf, "optimization_params", lambda: params)
+    dialogs = []
+    monkeypatch.setattr(module.lf.ui, "confirm_dialog",
+                        lambda title, message, buttons, callback: dialogs.append((title, message, buttons, callback)))
+    panel = module.TrainingPanel()
+    monkeypatch.setattr(panel, "_refresh_strategy_values", lambda: None)
+    return panel, dialogs
+
+
+def test_choosing_optgs_lists_its_conflicts_and_cancel_keeps_adam(training_panel_module, monkeypatch, tmp_path):
+    params = _OptgsParams()
+    panel, dialogs = _optgs_panel(training_panel_module, monkeypatch, tmp_path, params)
+
+    text = {"training.conflict.optgs_message": "Change?\n{}", "training.conflict.optgs_turn_off": "{}: off",
+            "training.conflict.optgs_set_to": "{}: {}"}
+    monkeypatch.setattr(training_panel_module.lf.ui, "tr", lambda key: text.get(key, key))
+    panel._set_optimizer("optgs")
+
+    (title, message, buttons, callback), = dialogs
+    assert title == "training.conflict.optgs_title"
+    assert buttons == ["training.conflict.btn_change_settings", "training.conflict.btn_cancel"]
+    assert message == "Change?\nDepth Loss: off\nSH Degree: 3"
+    callback("training.conflict.btn_cancel")
+    assert params.values["optimizer"] == "adam"
+    assert params.values["use_depth_loss"] is True and params.values["sh_degree"] == 2
+
+
+def test_optgs_settings_show_in_the_panel_and_adam_restores_them(training_panel_module, monkeypatch, tmp_path):
+    params = _OptgsParams()
+    panel, dialogs = _optgs_panel(training_panel_module, monkeypatch, tmp_path, params)
+
+    panel._set_optimizer("optgs")
+    dialogs[0][3]("training.conflict.btn_change_settings")
+    assert params.values == {**params.values, "optimizer": "optgs", "sh_degree": 3, "use_depth_loss": False,
+                             "opacity_reg": 0.0, "refine_every": 104}
+
+    params.set("refine_every", 200)  # changed by the user under optgs: kept
+    panel._set_optimizer("adam")
+    assert params.values["optimizer"] == "adam"
+    assert params.values["sh_degree"] == 2 and params.values["use_depth_loss"] is True
+    assert params.values["opacity_reg"] == 0.01
+    assert params.values["refine_every"] == 200
+
+
+def test_optgs_remembers_the_library_and_model_chosen(training_panel_module, monkeypatch, tmp_path):
+    from lfs_plugins import optgs_paths
+
+    library = tmp_path / "liboptgs.so"
+    library.write_text("")
+    monkeypatch.setenv("LFS_RESOLVED_DATA_DIR", str(tmp_path))
+    optgs_paths.remember("optgs_library", str(library))
+    optgs_paths.remember("optgs_model", str(tmp_path / "gone.gguf"))
+
+    params = _OptgsParams(use_depth_loss=False, sh_degree=3, optgs_model="mine.gguf")
+    panel, dialogs = _optgs_panel(training_panel_module, monkeypatch, tmp_path, params)
+    panel._set_optimizer("optgs")
+
+    assert not dialogs
+    assert params.values["optgs_library"] == str(library)
+    assert params.values["optgs_model"] == "mine.gguf"  # set paths win; missing files are not offered
+
+
+def test_locales_define_the_optgs_conflict_dialog():
+    locale_dir = Path(__file__).parent.parent.parent / "src" / "visualizer" / "gui" / "resources" / "locales"
+    for locale_path in locale_dir.glob("*.json"):
+        training = json.loads(locale_path.read_text(encoding="utf-8"))["training"]
+        assert "{}" in training["conflict.optgs_message"], locale_path.name
+        assert training["conflict.optgs_turn_off"].count("{}") == 1, locale_path.name
+        assert training["conflict.optgs_set_to"].count("{}") == 2, locale_path.name
+        assert training["conflict.btn_change_settings"], locale_path.name

@@ -1236,7 +1236,10 @@ namespace lfs::vis::gui {
                 strat_name = LOC("status_bar.strategy_default");
             }
 
-            auto suffix = std::format(" ({}/{})", strat_name, method);
+            // optgs is a name, shown untranslated.
+            auto suffix = tm && tm->usesOptgs()
+                              ? std::format(" ({}/{}, optgs)", strat_name, method)
+                              : std::format(" ({}/{})", strat_name, method);
 
             switch (training_state) {
             case TrainingState::Running:

@@ -47,6 +47,7 @@ namespace lfs::core::args {
             OptimizationCliBinding{"--iter", "iterations", Integer, false, "; cannot be combined with --steps-scaler"},
             OptimizationCliBinding{"--strategy", "strategy", String, false, "; legacy aliases: mnrf, lfs"},
             OptimizationCliBinding{"--optimizer", "optimizer", String},
+            OptimizationCliBinding{"--views-per-update", "views_per_update", Integer},
             OptimizationCliBinding{"--optgs-library", "optgs_library", String},
             OptimizationCliBinding{"--optgs-model", "optgs_model", String},
             OptimizationCliBinding{"--optgs-active-only", "optgs_active_only", Bool},
@@ -846,6 +847,7 @@ namespace {
             ::args::ValueFlag<uint32_t> iterations(training_group, "iterations", lfs::core::args::optimization_cli_help("--iter"), {'i', "iter"});
             ::args::ValueFlag<std::string> strategy(training_group, "strategy", lfs::core::args::optimization_cli_help("--strategy"), {"strategy"});
             ::args::ValueFlag<std::string> optimizer(training_group, "optimizer", lfs::core::args::optimization_cli_help("--optimizer"), {"optimizer"});
+            ::args::ValueFlag<int> views_per_update(training_group, "views_per_update", lfs::core::args::optimization_cli_help("--views-per-update"), {"views-per-update"});
             ::args::ValueFlag<std::string> optgs_library(training_group, "optgs_library", lfs::core::args::optimization_cli_help("--optgs-library"), {"optgs-library"});
             ::args::ValueFlag<std::string> optgs_model(training_group, "optgs_model", lfs::core::args::optimization_cli_help("--optgs-model"), {"optgs-model"});
             ::args::Flag optgs_active_only(training_group, "optgs_active_only", lfs::core::args::optimization_cli_help("--optgs-active-only"), {"optgs-active-only"});
@@ -1807,6 +1809,7 @@ namespace {
                                         noise_infill_mesh_val = cli_option_present({"--noise-infill-mesh"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(noise_infill_mesh)))) : std::optional<std::string>(),
                                         strategy_val = cli_option_present({"--strategy"}) ? std::optional<std::string>(::args::get(strategy)) : std::optional<std::string>(),
                                         optimizer_val = cli_option_present({"--optimizer"}) ? std::optional<std::string>(::args::get(optimizer)) : std::optional<std::string>(),
+                                        views_per_update_val = cli_option_present({"--views-per-update"}) ? std::optional<int>(::args::get(views_per_update)) : std::optional<int>(),
                                         optgs_library_val = cli_option_present({"--optgs-library"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_library)))) : std::optional<std::string>(),
                                         optgs_model_val = cli_option_present({"--optgs-model"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_model)))) : std::optional<std::string>(),
                                         optgs_active_only_flag = bool(optgs_active_only),
@@ -2022,6 +2025,7 @@ namespace {
                 setVal(init_mesh_resolution_val, opt.init_mesh_resolution);
                 setVal(noise_infill_mesh_val, opt.noise_infill_mesh);
                 setVal(optimizer_val, opt.optimizer);
+                setVal(views_per_update_val, opt.views_per_update);
                 setVal(optgs_library_val, opt.optgs_library);
                 setVal(optgs_model_val, opt.optgs_model);
                 setFlag(optgs_active_only_flag, opt.optgs_active_only);
@@ -2204,6 +2208,7 @@ namespace {
                 note_opt("noise_infill_mesh", noise_infill_mesh_val.has_value());
                 note_opt("strategy", strategy_val.has_value());
                 note_opt("optimizer", optimizer_val.has_value());
+                note_opt("views_per_update", views_per_update_val.has_value());
                 note_opt("optgs_library", optgs_library_val.has_value());
                 note_opt("optgs_model", optgs_model_val.has_value());
                 note_opt("optgs_active_only", optgs_active_only_flag);

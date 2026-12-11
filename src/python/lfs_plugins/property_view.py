@@ -94,6 +94,7 @@ NUMBER_PROPS = (
     "ppisp_controller_lr",
     "eval_mask_opacity",
     "optgs_knn_every",
+    "views_per_update",
 )
 
 BOOL_PROPS = (
@@ -176,6 +177,7 @@ def _run(
 
 
 BASIC_RUNS = (
+    _run("basic_views", "views_per_update"),
     _run("basic_optgs", "optgs_active_only", visibility_condition_id="dep_optgs"),
     _run("basic_optgs_knn", "optgs_knn_every", visibility_condition_id="dep_optgs_knn"),
     _run("basic_struct", "iterations", "max_cap"),

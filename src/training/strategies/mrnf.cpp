@@ -1201,9 +1201,9 @@ namespace lfs::training {
             }
         }
 
-        // With an external step (--optimizer optgs), which steps once every few views, step() adds the noise after
-        // each of those steps instead: once per update.
-        if (_bounds_valid && !noise_injected_fused && !_optimizer->has_external_step()) {
+        // When the optimizer updates once every few views (--views-per-update, optgs), step() adds the noise after
+        // each update instead: once per update.
+        if (_bounds_valid && !noise_injected_fused && _optimizer->steps_every_view()) {
             inject_noise(iter);
         }
         if (!already_folded_sparse && peak_rows_on()) {
@@ -3102,7 +3102,7 @@ namespace lfs::training {
                                          screen_share_shrink_active(iter) ? 1.f : 0.f);
             }
             _optimizer->step(iter);
-            if (_optimizer->has_external_step() && _optimizer->external_stepped() && _bounds_valid &&
+            if (!_optimizer->steps_every_view() && _optimizer->stepped() && _bounds_valid &&
                 iter < static_cast<int>(_params->stop_refine))
                 inject_noise(iter);
             if (_temporal_motion) {

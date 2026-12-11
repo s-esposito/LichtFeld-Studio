@@ -112,8 +112,7 @@ namespace lfs::training {
         out->run_ = run;
         out->run_.backend = nullptr;
         out->run_.device = 0;
-        LOG_INFO("optgs optimizer: {} (API version {}), {} views per step, {}", (*library)->path(), optgs::kApiVersion,
-                 kViewsPerStep,
+        LOG_INFO("optgs optimizer: {} (API version {}), {}", (*library)->path(), optgs::kApiVersion,
                  run.active_only ? std::string("only Gaussians with a gradient")
                                  : std::format("every Gaussian, neighbours searched every {} steps",
                                                run.knn_every ? run.knn_every : 100u));
@@ -125,11 +124,9 @@ namespace lfs::training {
             model_->library()->api().session_free(session_);
     }
 
-    bool OptgsOptimizer::step(const int iteration, lfs::core::SplatData& model, AdamOptimizer& gradients) {
+    bool OptgsOptimizer::step(lfs::core::SplatData& model, AdamOptimizer& gradients) {
         if (!error_.empty())
             return true;
-        if (!steps_at(iteration))
-            return false;
         error_ = run_step(model, gradients);
         if (!error_.empty())
             LOG_ERROR("{}", error_);

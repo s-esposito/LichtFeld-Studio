@@ -35,6 +35,7 @@
 #include "core/native_fs.hpp"
 #include "core/number_format.hpp"
 #include "core/path_utils.hpp"
+#include "core/property_registry.hpp"
 #include "core/provenance.hpp"
 #include "core/scene.hpp"
 #include "core/skybox_shell.hpp"
@@ -205,67 +206,51 @@ namespace lfs::training {
             const auto& opt = params.optimization;
             if (!lfs::core::param::is_valid_strategy_name(opt.strategy))
                 return std::format("unknown strategy {}", opt.strategy);
-            if (opt.gut)
-                return "it needs the FastGS rasterizer, without --gut";
             if (params.temporal_training)
                 return "temporal training is not supported";
-            if (opt.enable_sparsity)
-                return "sparsity (PopSpa) is not supported";
-            // The model steps the Gaussians alone: no other parameters or losses that it was not trained with.
-            std::vector<std::string_view> unsupported;
-            if (opt.use_exposure_correction)
-                unsupported.push_back("exposure correction");
-            if (opt.use_bilateral_grid)
-                unsupported.push_back("bilateral grid");
-            if (opt.use_ppisp)
-                unsupported.push_back("PPISP");
-            if (opt.pose_opt)
-                unsupported.push_back("pose refinement");
-            if (opt.use_depth_loss)
-                unsupported.push_back("depth loss");
-            if (opt.use_normal_loss)
-                unsupported.push_back("normal loss");
-            if (!unsupported.empty()) {
-                std::string list;
-                for (const auto name : unsupported)
-                    list += (list.empty() ? "" : ", ") + std::string(name);
-                return std::format("turn off {}: it does not support appearance models, pose refinement or depth and "
-                                   "normal losses yet",
-                                   list);
+            // Extra parameters (appearance models, camera poses and calibration) keep their own Adam.
+            if (const auto conflicts = lfs::core::param::optgs_conflicts(opt); !conflicts.empty()) {
+                std::string changes;
+                for (const auto& conflict : conflicts) {
+                    const auto meta = lfs::core::prop::PropertyRegistry::instance().get_property(
+                        "optimization", std::string(conflict.prop));
+                    const std::string name = meta ? meta->name : std::string(conflict.prop);
+                    const std::string to = std::visit(
+                        [](const auto value) {
+                            if constexpr (std::is_same_v<decltype(value), bool>)
+                                return std::string(value ? "on" : "off");
+                            else
+                                return std::format("to {}", value);
+                        },
+                        conflict.value);
+                    changes += std::format("{}{} {}", changes.empty() ? "" : ", ", name, to);
+                }
+                return std::format("set {}. Its model was trained on the image loss alone with SH degree 3, without "
+                                   "freezing Gaussians, on the FastGS rasterizer",
+                                   changes);
             }
+            if (opt.colors_only)
+                return "colors-only training freezes the geometry in Adam's step, which optgs replaces";
             return {};
         }
 
-        // The settings optgs's model was trained for, applied over the user's with a log line for each change: the
-        // gradient of the image loss alone (no regularizers), every SH degree from the start, and fixed cameras.
-        void apply_optgs_settings(lfs::core::param::OptimizationParameters& opt) {
-            const auto set = [](auto& field, auto value, const char* name) {
-                if (field == value)
-                    return;
-                LOG_INFO("optgs optimizer: {} {} -> {}", name, field, value);
-                field = value;
-            };
-            set(opt.opacity_reg, 0.0f, "opacity_reg");
-            set(opt.scale_reg, 0.0f, "scale_reg");
-            set(opt.erank_reg, 0.0f, "erank_reg");
-            set(opt.dc_reg, 0.0f, "dc_reg");
-            set(opt.sh_rest_reg, 0.0f, "sh_rest_reg");
-            set(opt.vis_opacity_entropy_reg, 0.0f, "vis_opacity_entropy_reg");
-            set(opt.sky_nullspace_reg, 0.0f, "sky_nullspace_reg");
-            set(opt.depth_coherence_reg, 0.0f, "depth_coherence_reg");
-            set(opt.thin_structure_weight, 0.0f, "thin_structure_weight");
-            set(opt.gradient_loss_weight, 0.0f, "gradient_loss_weight");
-            set(opt.densify_structure_weight, 0.0f, "densify_structure_weight");
-            set(opt.color_variance_weight, 0.0f, "color_variance_weight");
-            set(opt.sh_degree_interval, size_t{1}, "sh_degree_interval");
-            // Densification between two optgs steps (OptgsOptimizer::step): at multiples of the views per step.
-            constexpr size_t views = OptgsOptimizer::kViewsPerStep;
-            set(opt.refine_every, std::max(views, (opt.refine_every + views / 2) / views * views), "refine_every");
-            set(opt.stop_refine, opt.stop_refine / views * views, "stop_refine");
-            // The model was trained on fixed cameras.
-            set(opt.calibration_correction, false, "calibration_correction");
-            // The crop box's damping scales Adam's step, which optgs's replaces.
-            set(opt.cropbox_lr_scale, 1.0f, "cropbox_lr_scale");
+        // The settings optgs's model was trained for (lfs::core::param::optgs_settings), applied over the user's with
+        // a log line for each change.
+        void apply_optgs_settings_logged(lfs::core::param::OptimizationParameters& opt) {
+            for (const auto& setting : lfs::core::param::apply_optgs_settings(opt))
+                std::visit([&](const auto value) { LOG_INFO("optgs optimizer: {} -> {}", setting.prop, value); },
+                           setting.value);
+        }
+
+        // With several views per update, densification between two updates (align_refinement_to_updates), with a
+        // log line for each change.
+        void align_refinement_logged(lfs::core::param::OptimizationParameters& opt) {
+            for (const auto& setting : lfs::core::param::align_refinement_to_updates(opt))
+                std::visit([&](const auto value) {
+                    LOG_INFO("{} views per update: {} -> {}", lfs::core::param::views_per_update(opt), setting.prop,
+                             value);
+                },
+                           setting.value);
         }
 
         // Extra free VRAM densification keeps after each recovered OOM.
@@ -4325,7 +4310,8 @@ namespace lfs::training {
             params_ = with_colors_only(params);
             optgs_ = std::move(optgs);
             if (optgs_)
-                apply_optgs_settings(params_.optimization);
+                apply_optgs_settings_logged(params_.optimization);
+            align_refinement_logged(params_.optimization);
             params_.optimization.bg_modulation =
                 (params_.optimization.bg_mode == lfs::core::param::BackgroundMode::Modulation);
             if (params_.optimization.colors_only)
@@ -4529,15 +4515,20 @@ namespace lfs::training {
                 if (strategy_->get_model().has_frozen_ranges())
                     return std::unexpected("optgs optimizer: frozen Gaussians (--add-splat, noise infill) are not "
                                            "supported");
-                // Adam's step becomes optgs's: the strategy calls it as before, and its zero_grad keeps the
-                // gradients while they add up over a step's views.
-                strategy_->get_optimizer().set_external_step([this](const int iteration) {
-                    return optgs_->step(iteration, strategy_->get_model(), strategy_->get_optimizer());
+                // Adam's update becomes optgs's: the strategy calls Adam's step as before, which calls optgs's at the
+                // last view of each update.
+                strategy_->get_optimizer().set_external_step([this](int) {
+                    return optgs_->step(strategy_->get_model(), strategy_->get_optimizer());
                 });
                 if (!strategy_->set_row_map(&optgs_->row_map()))
                     return std::unexpected(std::format("optgs optimizer: the {} strategy cannot record its changes "
                                                        "of the Gaussians",
                                                        strategy_->strategy_type()));
+            }
+            // The strategy's optimizer takes them (create_optimizer).
+            if (const int views = lfs::core::param::views_per_update(params_.optimization); views > 1) {
+                LOG_INFO("{} views per update: the gradients of {} iterations add up into each {} update", views,
+                         views, optgs_ ? "optgs" : "Adam");
             }
             apply_frozen_ranges_to_optimizer(
                 splat,
@@ -5457,13 +5448,14 @@ namespace lfs::training {
     }
 
     bool Trainer::keep_optgs_parameters(lfs::core::param::TrainingParameters& update) const {
-        if (!optgs_)
-            return true;
-        if (const auto unsupported = optgs_unsupported(update); !unsupported.empty()) {
-            LOG_WARN("optgs optimizer: parameter update ignored: {}", unsupported);
-            return false;
+        if (optgs_) {
+            if (const auto unsupported = optgs_unsupported(update); !unsupported.empty()) {
+                LOG_WARN("optgs optimizer: parameter update ignored: {}", unsupported);
+                return false;
+            }
+            apply_optgs_settings_logged(update.optimization);
         }
-        apply_optgs_settings(update.optimization);
+        align_refinement_logged(update.optimization);
         return true;
     }
 
@@ -10962,9 +10954,10 @@ namespace lfs::training {
                                         // The next step's post_backward noise is fused only when nothing
                                         // reads the model between this backward and that post_backward.
                                         const int total_iterations = get_total_iterations();
-                                        // optgs: the strategy adds its noise after each optgs step instead.
+                                        // Several views per update (optgs): the strategy adds its noise after each
+                                        // update instead.
                                         const bool allow_noise =
-                                            !optgs_ && !pose_refinement_ && iter < total_iterations &&
+                                            gaussian_optimizer.steps_every_view() && !pose_refinement_ && iter < total_iterations &&
                                             !(evaluator_->is_enabled() && evaluator_->should_evaluate(iter, total_iterations)) &&
                                             std::find(step_params.save_steps.begin(), step_params.save_steps.end(),
                                                       static_cast<size_t>(iter)) == step_params.save_steps.end() &&
@@ -10996,7 +10989,9 @@ namespace lfs::training {
                                                             iter,
                                                             fused_extra_gradients,
                                                             tile_grad_depth,
-                                                            tile_grad_normal, in_popspa || temporal_fastgs || optgs_,
+                                                            tile_grad_normal,
+                                                            in_popspa || temporal_fastgs ||
+                                                                !gaussian_optimizer.steps_every_view(),
                                                             color_variance,
                                                             temporal_fastgs ? &batch.fastgs_temporal_gradients : nullptr);
                                     fused_extra_gradients.sky_render_alpha = nullptr;
@@ -13675,7 +13670,8 @@ namespace lfs::training {
             // in checkpoints: the session starts anew on the loaded Gaussians.
             if (const auto unsupported = optgs_unsupported(params_); !unsupported.empty())
                 return std::unexpected("optgs optimizer: " + unsupported);
-            apply_optgs_settings(params_.optimization);
+            apply_optgs_settings_logged(params_.optimization);
+            align_refinement_logged(params_.optimization);
             LOG_WARN("optgs optimizer: checkpoints hold no optgs state; its optimizer state restarts from the "
                      "loaded Gaussians");
         }

@@ -6,10 +6,10 @@
 
 // optgs.cpp's learned optimizer in place of Adam (--optimizer optgs). LichtFeld renders, computes the loss and
 // backpropagates as usual, on the deferred backward path that leaves the gradients in AdamOptimizer's buffers; this
-// class takes the update step from them. The gradients of kViewsPerStep views add up before each step, as the model
-// was trained on. LichtFeld's Gaussians are the reference: before each step they are set into the optgs session (MCMC's
-// noise moves them after each step, and the strategy densifies them, as recorded in row_map()), and the stepped values
-// are written back.
+// class takes the update step from them. AdamOptimizer adds up the gradients of several views before each step
+// (--views-per-update; by default kOptgsViewsPerStep, what the model was trained on). LichtFeld's Gaussians are the
+// reference: before each step they are set into the optgs session (MCMC's noise moves them after each step, and the
+// strategy densifies them, as recorded in row_map()), and the stepped values are written back.
 
 #include "optgs_library.hpp"
 #include "row_map.hpp"
@@ -30,8 +30,6 @@ namespace lfs::training {
 
     class OptgsOptimizer {
     public:
-        static constexpr int kViewsPerStep = 8; // the model was trained on the gradient summed over 8 views
-
         // Loads the library and the model (OptgsLibrary, OptgsModel). The session is created at the first step, on
         // the Gaussians as they are then, with `run`'s step variant (knn_every, active_only); backend and device stay
         // the default, CUDA device 0, where LichtFeld's tensors are.
@@ -40,13 +38,11 @@ namespace lfs::training {
                                                                                   const optgs::RunParams& run = {});
         ~OptgsOptimizer();
 
-        // In place of Adam's step, after the backward of iteration `iteration` (one view) added its gradient. Returns
-        // true when it stepped, false while the gradients accumulate: the caller must then keep them. It steps at the
-        // iterations one before a multiple of kViewsPerStep, so that a strategy refining at a multiple of it (the
-        // optgs settings round refine_every so) changes the rows between two steps, with no gradient pending, as in
-        // optgs's PyTorch reference. On a failure it returns true (the gradients may be cleared) and error() says why.
-        bool step(int iteration, lfs::core::SplatData& model, AdamOptimizer& gradients);
-        static bool steps_at(int iteration) { return iteration % kViewsPerStep == kViewsPerStep - 1; }
+        // In place of Adam's update, from the gradients AdamOptimizer added up (it calls this only at the last view
+        // of each update, so that a strategy refining at a multiple of the views per update changes the rows between
+        // two steps, with no gradient pending, as in optgs's PyTorch reference). Returns true; on a failure error()
+        // says why.
+        bool step(lfs::core::SplatData& model, AdamOptimizer& gradients);
 
         // The last failure, or empty. Training stops on one.
         const std::string& error() const { return error_; }

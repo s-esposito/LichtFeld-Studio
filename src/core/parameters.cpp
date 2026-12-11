@@ -1004,6 +1004,98 @@ namespace lfs::core {
             return opt_json;
         }
 
+        namespace {
+            // Calls f(prop, field, value) for refine_every and stop_refine on multiples of `views`.
+            template <class F>
+            void visit_aligned_refinement(OptimizationParameters& opt, const int views_in, F&& f) {
+                if (views_in <= 1)
+                    return;
+                const auto views = static_cast<size_t>(views_in);
+                f(std::string_view{"refine_every"}, opt.refine_every,
+                  std::max(views, (opt.refine_every + views / 2) / views * views));
+                f(std::string_view{"stop_refine"}, opt.stop_refine, opt.stop_refine / views * views);
+            }
+
+            // Calls f(prop, field, value) for each setting optgs's model was trained for.
+            template <class F>
+            void visit_optgs_settings(OptimizationParameters& opt, F&& f) {
+                for (auto [prop, field] : {std::pair{"opacity_reg", &opt.opacity_reg},
+                                           {"scale_reg", &opt.scale_reg},
+                                           {"erank_reg", &opt.erank_reg},
+                                           {"dc_reg", &opt.dc_reg},
+                                           {"sh_rest_reg", &opt.sh_rest_reg},
+                                           {"vis_opacity_entropy_reg", &opt.vis_opacity_entropy_reg},
+                                           {"sky_nullspace_reg", &opt.sky_nullspace_reg},
+                                           {"depth_coherence_reg", &opt.depth_coherence_reg},
+                                           {"thin_structure_weight", &opt.thin_structure_weight},
+                                           {"gradient_loss_weight", &opt.gradient_loss_weight},
+                                           {"densify_structure_weight", &opt.densify_structure_weight},
+                                           {"color_variance_weight", &opt.color_variance_weight}})
+                    f(std::string_view{prop}, *field, 0.0f);
+                f(std::string_view{"sh_degree_interval"}, opt.sh_degree_interval, size_t{1});
+                visit_aligned_refinement(opt, opt.views_per_update > 0 ? opt.views_per_update
+                                                                       : static_cast<int>(kOptgsViewsPerStep),
+                                         f);
+                f(std::string_view{"cropbox_lr_scale"}, opt.cropbox_lr_scale, 1.0f);
+            }
+        } // namespace
+
+        int views_per_update(const OptimizationParameters& opt) {
+            if (opt.views_per_update > 0)
+                return opt.views_per_update;
+            return opt.optimizer == "optgs" ? static_cast<int>(kOptgsViewsPerStep) : 1;
+        }
+
+        std::vector<OptgsSetting> align_refinement_to_updates(OptimizationParameters& opt) {
+            std::vector<OptgsSetting> out;
+            visit_aligned_refinement(opt, views_per_update(opt), [&](const std::string_view prop, auto& field,
+                                                                     const auto value) {
+                if (field != value) {
+                    field = value;
+                    out.push_back({prop, value});
+                }
+            });
+            return out;
+        }
+
+        std::vector<OptgsSetting> optgs_conflicts(const OptimizationParameters& opt) {
+            std::vector<OptgsSetting> out;
+            if (opt.use_depth_loss)
+                out.push_back({"use_depth_loss", false});
+            if (opt.use_normal_loss)
+                out.push_back({"use_normal_loss", false});
+            if (opt.gut)
+                out.push_back({"gut", false});
+            if (opt.enable_sparsity)
+                out.push_back({"enable_sparsity", false});
+            if (opt.ppisp_use_controller && opt.ppisp_freeze_gaussians_on_distill)
+                out.push_back({"ppisp_use_controller", false});
+            if (opt.sh_degree != 3)
+                out.push_back({"sh_degree", 3});
+            return out;
+        }
+
+        std::vector<OptgsSetting> optgs_settings(const OptimizationParameters& opt) {
+            auto copy = opt;
+            std::vector<OptgsSetting> out;
+            visit_optgs_settings(copy, [&](const std::string_view prop, auto& field, const auto value) {
+                if (field != value)
+                    out.push_back({prop, value});
+            });
+            return out;
+        }
+
+        std::vector<OptgsSetting> apply_optgs_settings(OptimizationParameters& opt) {
+            std::vector<OptgsSetting> out;
+            visit_optgs_settings(opt, [&](const std::string_view prop, auto& field, const auto value) {
+                if (field == value)
+                    return;
+                out.push_back({prop, value});
+                field = value;
+            });
+            return out;
+        }
+
         std::string OptimizationParameters::validate() const {
             const auto invalid_nonnegative = [](const float value, const std::string_view name) -> std::string {
                 if (!std::isfinite(value) || value < 0.0f)
@@ -1021,6 +1113,9 @@ namespace lfs::core {
                 return std::format("strategy must be one of mcmc, mrnf, or igs+ (got '{}')", strategy);
             if (optimizer != "adam" && optimizer != "optgs")
                 return std::format("optimizer must be adam or optgs (got '{}')", optimizer);
+            if (views_per_update < 0 || views_per_update > 64)
+                return std::format("views_per_update must be 0 (the optimizer's own) to 64 (got {})",
+                                   views_per_update);
             if (optgs_knn_every < 1)
                 return std::format("optgs_knn_every must be at least 1 (got {})", optgs_knn_every);
             if (const auto sets = parse_eval_pixel_sets(eval_mask_report); !sets)

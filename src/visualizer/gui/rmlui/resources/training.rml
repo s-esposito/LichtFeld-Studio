@@ -143,6 +143,17 @@
           <option value="optgs" data-tooltip="training.tooltip.opt.optimizer.optgs">{{label_optimizer_optgs}}</option>
         </select>
       </div>
+      <div class="setting-row" data-for="row : pv_basic_views_rows"
+           data-attr-data-tooltip="row.tooltip_key">
+        <span class="prop-label" data-attr-data-reset-prop="row.id">{{row.label}}</span>
+        <input type="text" class="number-input" data-pv-input="1" data-value="row.text"
+               data-attr-data-pv-id="row.id" data-event-focus="pv_focus(row.id)"
+               data-event-change="pv_change(row.id, ev.value)"
+               data-event-blur="pv_blur(row.id, row.text)"
+               data-event-escapecancel="pv_escape(row.id)" />
+        <button class="num-step-btn" data-event-mousedown="pv_step(row.id, -1)">-</button>
+        <button class="num-step-btn" data-event-mousedown="pv_step(row.id, 1)">+</button>
+      </div>
       <div data-if="dep_optgs">
         <div data-if="!pv_search_active">
           <div class="setting-row" data-tooltip="training.tooltip.optgs_library">

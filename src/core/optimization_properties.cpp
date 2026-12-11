@@ -630,6 +630,14 @@ namespace lfs::core::param {
                          "Update step: adam, or optgs (optgs.cpp's learned optimizer, liboptgs.so)")
             .flags(PROP_NEEDS_RESTART)
             .all_strategies()
+            .int_prop(&OptimizationParameters::views_per_update,
+                      "views_per_update", "Views per Update", d.views_per_update, 0, 64,
+                      "Views whose gradients add up into each update; 0: the optimizer's own (Adam 1, optgs 8)")
+            .locale("training.views_per_update")
+            .tooltip("training.tooltip.views_per_update")
+            .precision(0)
+            .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
             .string_prop(&OptimizationParameters::optgs_library,
                          "optgs_library", "optgs Library", d.optgs_library,
                          "liboptgs.so for the optgs optimizer; empty: $OPTGS_LIBRARY, else the loader's path")

@@ -10,6 +10,7 @@ import lichtfeld as lf
 
 from . import rml_widgets as w
 from .default_reset import LabelDefaultReset, values_match
+from . import optgs_paths
 from . import property_view
 from .property_view import parse_number as _parse_num
 from .scrub_fields import ScrubFieldController, ScrubFieldSpec
@@ -124,6 +125,15 @@ OPTGS_PATH_ENV = {"optgs_library": "OPTGS_LIBRARY", "optgs_model": "OPTGS_MODEL"
 
 def _uses_optgs(params):
     return bool(params and params.has_params() and params.optimizer == "optgs")
+
+
+def _optgs_change_text(params, prop, value):
+    """One line of the optgs conflict dialog: the setting's label and what it becomes."""
+    info = params.prop_info(prop)
+    label = property_view._localized(info.get("locale_key", ""), info.get("name") or prop).rstrip(": ")
+    if value is False:
+        return tr("training.conflict.optgs_turn_off").format(label)
+    return tr("training.conflict.optgs_set_to").format(label, value)
 
 
 def _optgs_path_display(params, prop):
@@ -287,6 +297,8 @@ class TrainingPanel(Panel):
         self._handle = None
         self._project_saved_time = 0.0
         self._new_save_step = 7000
+        # {prop: (value before optgs, optgs's value)}, restored when switching back to Adam.
+        self._optgs_replaced = {}
         self._auto_scaled_for_cameras = 0
         self._auto_scale_steps_locked = True
         self._auto_scale_user_override = False
@@ -2171,6 +2183,42 @@ class TrainingPanel(Panel):
         params = lf.optimization_params()
         if not params or not params.has_params() or val == params.optimizer:
             return
+        conflicts = params.optgs_conflicts() if val == "optgs" else {}
+        if not conflicts:
+            self._switch_optimizer(val)
+            return
+        btn_change = tr("training.conflict.btn_change_settings")
+        btn_cancel = tr("training.conflict.btn_cancel")
+
+        def _on_conflict(button, _change=btn_change, _val=val):
+            if button == _change:
+                self._switch_optimizer(_val)
+
+        lf.ui.confirm_dialog(
+            tr("training.conflict.optgs_title"),
+            tr("training.conflict.optgs_message").format(
+                "\n".join(_optgs_change_text(params, prop, value) for prop, value in conflicts.items())),
+            [btn_change, btn_cancel],
+            _on_conflict,
+        )
+
+    def _switch_optimizer(self, val):
+        """Switch optimizer. Choosing optgs writes the settings its model was trained for into
+        the panel; switching back restores each one the user has not changed since."""
+        params = lf.optimization_params()
+        if not params or not params.has_params() or val == params.optimizer:
+            return
+        if val == "optgs":
+            changes = {**params.optgs_conflicts(), **params.optgs_settings()}
+            self._optgs_replaced = {prop: (params.get(prop), value) for prop, value in changes.items()}
+            for prop, value in changes.items():
+                params.set(prop, value)
+            optgs_paths.fill_in(params)
+        else:
+            for prop, (before, optgs_value) in self._optgs_replaced.items():
+                if values_match(params.get(prop), optgs_value):
+                    params.set(prop, before)
+            self._optgs_replaced = {}
         params.set("optimizer", val)
         self._refresh_strategy_values()
 
@@ -2958,6 +3006,7 @@ class TrainingPanel(Panel):
             selected = dialog(start_dir)
             if selected:
                 params.set(prop, selected)
+                optgs_paths.remember(prop, selected)
                 if self._handle:
                     self._handle.dirty_all()
         elif action in ("clear_optgs_library", "clear_optgs_model"):

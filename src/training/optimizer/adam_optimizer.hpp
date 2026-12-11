@@ -5,6 +5,7 @@
 #pragma once
 
 #include "core/splat_data.hpp"
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -152,13 +153,22 @@ namespace lfs::training {
         void step(int iteration, bool apply_sh_warmup = true);
 
         // An update step in place of Adam's (--optimizer optgs): step() calls it instead. While it returns false,
-        // the next zero_grad() keeps the gradients, so that they add up over views until it steps.
+        // the next zero_grad() keeps the gradients.
         void set_external_step(std::function<bool(int iteration)> external_step) {
             external_step_ = std::move(external_step);
         }
-        [[nodiscard]] bool has_external_step() const { return static_cast<bool>(external_step_); }
-        // Whether the external step stepped at the last step() call (once every few views).
-        [[nodiscard]] bool external_stepped() const { return external_stepped_; }
+        // Updates from the gradients of `views` views (iterations) added up (--views-per-update): step() updates at
+        // the iterations one before a multiple of it, and the zero_grad() after any other keeps the gradients. The
+        // fused backward+Adam path updates every view: with more than one, the caller must take the unfused one.
+        void set_views_per_update(int views) { views_per_update_ = std::max(views, 1); }
+        [[nodiscard]] int views_per_update() const { return views_per_update_; }
+        [[nodiscard]] bool updates_at(int iteration) const {
+            return iteration % views_per_update_ == views_per_update_ - 1;
+        }
+        // Adam's own step at every view: what the strategies' per-view work (MCMC's and MRNF's noise) assumes.
+        // Otherwise they do it after each update, when stepped() says the last step() updated.
+        [[nodiscard]] bool steps_every_view() const { return !external_step_ && views_per_update_ == 1; }
+        [[nodiscard]] bool stepped() const { return stepped_; }
         FastGSFusedAdamState prepare_fastgs_fused_adam(int iteration, cudaStream_t execution_stream = nullptr);
         void commit_fastgs_fused_adam(int iteration);
         void set_frozen_mask(lfs::core::Tensor mask);
@@ -310,8 +320,9 @@ namespace lfs::training {
         int64_t fused_step_iteration_ = -1;
         bool last_step_zeroed_gradients_ = false;
         std::function<bool(int)> external_step_;
-        bool keep_gradients_ = false; // the external step did not step: zero_grad keeps the gradients
-        bool external_stepped_ = false;
+        int views_per_update_ = 1;
+        bool keep_gradients_ = false; // step() did not update: zero_grad keeps the gradients
+        bool stepped_ = true;
         // Per-primitive [N, 2] uint8 storage holding uint16_t last-update step
         // for exact closed-form lazy Adam catch-up on sparse updates.
         lfs::core::Tensor lazy_last_step_;

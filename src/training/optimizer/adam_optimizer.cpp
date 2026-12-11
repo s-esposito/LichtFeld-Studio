@@ -392,11 +392,17 @@ namespace lfs::training {
         refresh_screen_share_buffer();
         const float* const ray_depth_camera = std::exchange(ray_depth_camera_, nullptr);
         const bool ray_depth_skipped = std::exchange(ray_depth_skip_, false);
-        if (external_step_) {
-            external_stepped_ = external_step_(iteration);
-            keep_gradients_ = !external_stepped_;
+        if (!updates_at(iteration)) {
+            stepped_ = false;
+            keep_gradients_ = true;
             return;
         }
+        if (external_step_) {
+            stepped_ = external_step_(iteration);
+            keep_gradients_ = !stepped_;
+            return;
+        }
+        stepped_ = true;
         if (fused_step_iteration_ == iteration) {
             last_step_zeroed_gradients_ = true;
             return;

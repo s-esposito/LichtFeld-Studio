@@ -121,11 +121,17 @@ The model was not trained with densification, so the scores check that nothing b
 - `RowMap` gained `grow_to`, `mark_children`, `seed`, `select` and the opacity-moments flag (`split` is `grow_to` plus
   the existing `relocate`); 10 unit tests in `tests/test_row_map.cpp`. `IStrategy::set_row_map` replaces the
   `dynamic_cast<MCMC*>`.
-- Refines on step boundaries: under optgs, `refine_every` is rounded to a multiple of 8 and `stop_refine` floored to
-  one, so a refine (which runs at the start of an iteration) never meets a pending gradient. Every MRNF and IGS+ row
+- Refines on step boundaries: with several views per update (8 under optgs), `refine_every` is rounded to a multiple
+  of them and `stop_refine` floored to one, so a refine (which runs at the start of an iteration) never meets a
+  pending gradient. Every MRNF and IGS+ row
   change runs at a refine or at `stop_refine`. On garden with MCMC and `refine_every` 96 this moved PSNR by +0.02 dB.
 - Trainer: live parameter edits and checkpoint load re-apply the optgs settings and refusals; frozen rows (`--add-splat`,
   noise infill) are refused; a resume logs that optgs's state restarts; crop damping is off (`cropbox_lr_scale` 1).
+- Extra parameters keep their own Adam: exposure correction, bilateral grid, PPISP, pose refinement and calibration
+  correction run with optgs, which steps only the Gaussians (as LichtFeld's Adam steps those parameters separately).
+  Still refused: depth and normal losses (they add to the Gaussians' gradient, like the regularizers that the optgs
+  settings zero), colors-only training and the PPISP controller's distillation (both freeze Gaussians in Adam's step),
+  and any SH degree but 3, the model's; choosing optgs in the panel sets it.
 - MRNF noise: once after each optgs step, as MCMC; the fused noise of the backward is off under optgs.
 - Not changed: an OOM between a strategy's row change and its `RowMap` call. Either order leaves a window; the model's
   OOM undo truncates rows, which the size check catches.
@@ -134,11 +140,21 @@ The model was not trained with densification, so the scores check that nothing b
 - LichtFeld uses optgs.cpp API v3 (`-DOPTGS_CUDA=ON`).
 - Settings: optgs's two step variants are exposed as `--optgs-active-only` (only the Gaussians with a gradient, their
   neighbours searched every step: the model's released config) and `--optgs-knn-every N` (otherwise; default 100).
-  Backend and device stay fixed (CUDA device 0, where LichtFeld's tensors are), and so do the 8 views per step the
-  model was trained on.
+  Backend and device stay fixed (CUDA device 0, where LichtFeld's tensors are).
+- Views per update (`--views-per-update N`, `views_per_update`), for either optimizer: each iteration still renders one
+  view, and `AdamOptimizer` adds up the gradients of N iterations and updates at the last (iteration % N == N - 1),
+  through optgs's step under optgs. 0, the default, is the optimizer's own: 1 for Adam, 8 for optgs, what its model
+  was trained on. With N > 1 the fused backward+Adam path is off, MCMC's and MRNF's noise is added once per update,
+  and refinement is aligned to updates as above.
 - GUI: the training panel has an Optimizer select (Adam, optgs) under Strategy; with optgs, the library and model
   (with file pickers filtered to `.so`/`.dll`/`.dylib` and `.gguf`, showing `$OPTGS_LIBRARY`/`$OPTGS_MODEL` when
   unset) and the two step settings. They are structural: fixed once training starts.
+- Choosing optgs in the panel: a dialog lists the settings it cannot run with (depth/normal loss, GUT, sparsity, the
+  PPISP controller's distillation, SH degree) and changes them on confirmation; the settings it was trained for
+  (regularizers off, SH interval 1, refinement aligned, no crop damping) are written into the panel, and switching back
+  to Adam restores each one not edited since. The library and model chosen with Browse are remembered
+  (`optgs.json` in the data folder) and filled in when optgs is chosen with them unset. The status bar shows
+  "(Strategy/3DGS, optgs)".
 
 Garden 4x, 16000 views, from `init.ply`, LichtFeld's eval:
 
@@ -146,7 +162,7 @@ Garden 4x, 16000 views, from `init.ply`, LichtFeld's eval:
 |---|---|---|---|---|---|---|
 | MCMC | optgs | 1M | 25.58 | 0.793 | 0.218 | 458 s |
 | IGS+ | Adam | 4M (default) | 27.83 | 0.877 | 0.091 | 125 s |
-| IGS+ | optgs | 4M (default) | out of GPU memory at 1.3M Gaussians (24 GB) | | | |
+| IGS+ | optgs | 4M (default) | out of GPU memory at 1.3M Gaussians (24 GB, shared with another job) | | | |
 | IGS+ | Adam | 1M | 26.93 | 0.837 | 0.157 | 95 s |
 | IGS+ | optgs | 1M | 25.43 | 0.778 | 0.239 | 352 s |
 | MRNF | Adam | 5M (default), exposure correction | 28.23 | 0.883 | 0.083 | 225 s |
@@ -155,6 +171,20 @@ Garden 4x, 16000 views, from `init.ply`, LichtFeld's eval:
 
 Every optgs run trained to the end with its strategy densifying, with no size mismatch between the map and the model.
 optgs scores below Adam here, as expected of a model trained without densification; earlier MCMC runs scored 25.22 to
-25.49 as the row recording was fixed. MRNF's defaults (exposure correction) and IGS+'s 4M cap do not run with optgs:
-the first is refused at start with the settings to turn off, the second runs out of memory. The wall times were
-measured on a GPU shared with other jobs at times, so only compare them within a pair.
+25.49 as the row recording was fixed. IGS+'s 4M cap did not run with optgs: the run above shared the GPU; alone,
+optgs.cpp's session estimates about 3.5 to 3.9M Gaussians in 24 GB (3.5 KB per Gaussian in the engine). The wall times
+were measured on a GPU shared with other jobs at times, so only compare them within a pair.
+
+Matched pairs: the Adam run loads the optgs run's `training_config.json` and overrides only `--optimizer adam`, so the
+settings (optgs's included: no regularizers, SH interval 1, aligned refinement) are the same. Garden 4x, 16000 views,
+1M Gaussians:
+
+| Strategy | optgs PSNR | optgs wall | Adam PSNR | Adam wall |
+|---|---|---|---|---|
+| MCMC | 25.46 | 278 s | 25.74 | 90 s |
+| IGS+ | 25.87 | 262 s | 26.97 | 84 s |
+| MRNF | 26.19 | 268 s | 27.45 | 84 s |
+
+Views per update, MCMC with the same settings: Adam with 1 view per update 25.66 (115 s), with 8 views per update
+24.85 (100 s; an eighth of the updates at the same learning rates); optgs with its default 8 25.44 (288 s), as before
+the change (25.46).

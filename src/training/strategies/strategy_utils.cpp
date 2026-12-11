@@ -348,6 +348,7 @@ namespace lfs::training {
         LOG_DEBUG("  opacity: {:.2e}", config.param_lrs["opacity"]);
 
         auto optimizer = std::make_unique<AdamOptimizer>(splat_data, config);
+        optimizer->set_views_per_update(lfs::core::param::views_per_update(params));
 
         return optimizer;
     }

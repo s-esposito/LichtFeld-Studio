@@ -622,6 +622,20 @@ namespace lfs::python {
                       manual_temporal_strategy);
     }
 
+    namespace {
+        // optgs's settings as {property: value}, the registered properties only (the rest are internal).
+        nb::dict optgs_settings_dict(const std::vector<core::param::OptgsSetting>& settings) {
+            nb::dict out;
+            for (const auto& setting : settings) {
+                const std::string prop(setting.prop);
+                if (!core::prop::PropertyRegistry::instance().get_property("optimization", prop))
+                    continue;
+                std::visit([&](const auto value) { out[prop.c_str()] = value; }, setting.value);
+            }
+            return out;
+        }
+    } // namespace
+
     nb::dict PyOptimizationParams::prop_info(const std::string& prop_id) const {
         auto meta = PropertyRegistry::instance().get_property("optimization", prop_id);
         if (!meta) {
@@ -1139,6 +1153,14 @@ namespace lfs::python {
             .def("__getattr__", &PyOptimizationParams::get, nb::arg("name"), "Get property value by attribute name")
             .def("prop_info", &PyOptimizationParams::prop_info, nb::arg("prop_id"),
                  "Get metadata for a property")
+            .def(
+                "optgs_conflicts",
+                [](PyOptimizationParams& self) { return optgs_settings_dict(core::param::optgs_conflicts(self.params())); },
+                "The settings the optgs optimizer cannot run with, as {property: value that resolves it}")
+            .def(
+                "optgs_settings",
+                [](PyOptimizationParams& self) { return optgs_settings_dict(core::param::optgs_settings(self.params())); },
+                "The settings optgs's model was trained for that differ from these, as {property: value}")
             .def("reset", &PyOptimizationParams::reset, nb::arg("prop_id"),
                  "Reset property to default value")
             .def("properties", &PyOptimizationParams::properties,

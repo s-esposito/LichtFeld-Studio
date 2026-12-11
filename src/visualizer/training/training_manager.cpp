@@ -2265,6 +2265,12 @@ namespace lfs::vis {
         return trainer_->getParams().optimization.gut;
     }
 
+    bool TrainerManager::usesOptgs() const {
+        if (const auto* params = ready_presentation_params(*this))
+            return params->optimizer == "optgs";
+        return trainer_ && trainer_->getParams().optimization.optimizer == "optgs";
+    }
+
     float TrainerManager::getElapsedSeconds() const {
         const auto state = getState();
         if (state == TrainingState::Running) {
