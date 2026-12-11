@@ -16,7 +16,7 @@
 
 namespace lfs::training::optgs {
 
-    inline constexpr uint32_t kApiVersion = 2; // OPTGS_API_VERSION these declarations match
+    inline constexpr uint32_t kApiVersion = 3; // OPTGS_API_VERSION these declarations match
 
     // optgs_status
     enum Status : int {
@@ -40,13 +40,13 @@ namespace lfs::training::optgs {
     struct RunParams {
         const char* backend = nullptr; // NULL: the default backend
         int device = 0;
-        uint32_t num_steps = 0; // unused by an optimizer-only session
-        uint64_t seed = 0;
-        float eps2d = 0.0f;       // unused by an optimizer-only session (it renders nothing)
+        uint64_t seed = 0;        // of the initial network state
         uint32_t knn_every = 0;   // steps between neighbour searches; 0: 100
         uint32_t active_only = 0; // 0: every Gaussian stepped (optgs's fastest setting); else only those with a gradient
     };
-    static_assert(sizeof(RunParams) == 40, "optgs_run_params of API version 2");
+    static_assert(sizeof(RunParams) == 32 && offsetof(RunParams, seed) == 16 && offsetof(RunParams, knn_every) == 24 &&
+                      offsetof(RunParams, active_only) == 28,
+                  "optgs_run_params of API version 3");
 
     // optgs_gaussians_view: means [n,3], log scales [n,3], quaternions [n,4] WXYZ, logit opacities [n],
     // sh [n,3,(sh_degree+1)^2] channel-major. Host or (the *_device calls) CUDA device memory.
@@ -64,6 +64,9 @@ namespace lfs::training::optgs {
                                ROW_CHILD = 1,
                                ROW_FRESH = 2,
                                ROW_NEW = 3 };
+
+    // optgs_session_set_gaussians flags
+    inline constexpr uint32_t RESET_OPACITY_MOMENTS = 1u; // OPTGS_RESET_OPACITY_MOMENTS
 
     // The calls the optimizer uses, resolved from the library.
     struct Api {

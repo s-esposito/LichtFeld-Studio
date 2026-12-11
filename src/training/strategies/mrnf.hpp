@@ -10,6 +10,7 @@
 #include "istrategy.hpp"
 #include "kernels/mrnf_kernels.hpp"
 #include "optimizer/adam_optimizer.hpp"
+#include "optimizer/row_map.hpp"
 #include "optimizer/scheduler.hpp"
 #include "strategy_utils.hpp"
 #include <cassert>
@@ -103,6 +104,10 @@ namespace lfs::training {
         [[nodiscard]] lfs::core::Tensor rendered_support_counts() const override { return _rendered_count; }
 
         void for_each_gaussian_row(const std::function<void(lfs::core::Tensor&)>& visit) override;
+        bool set_row_map(RowMap* map) override {
+            _row_map = map;
+            return true;
+        }
 
         lfs::core::SplatData& get_model() override { return *_splat_data; }
         const lfs::core::SplatData& get_model() const override { return *_splat_data; }
@@ -419,6 +424,7 @@ namespace lfs::training {
         double _scale_lr_current = 0.0;
         double _mean_lr_gamma = 1.0;
         double _scale_lr_gamma = 1.0;
+        RowMap* _row_map = nullptr;
     };
 
 } // namespace lfs::training

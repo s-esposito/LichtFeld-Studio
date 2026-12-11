@@ -688,6 +688,22 @@ set_tests_properties(lichtfeld_optgs_library_tests PROPERTIES
     TIMEOUT 60
 )
 
+# RowMap: what --optimizer optgs records of a strategy's row changes (CUDA tensors)
+add_executable(lichtfeld_row_map_tests test_row_map.cpp)
+target_include_directories(lichtfeld_row_map_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/training)
+target_link_libraries(lichtfeld_row_map_tests PRIVATE lfs_core GTest::gtest_main CUDA::cudart)
+set_target_properties(lichtfeld_row_map_tests PROPERTIES
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+)
+add_test(NAME lichtfeld_row_map_tests
+    COMMAND $<TARGET_FILE:lichtfeld_row_map_tests> --gtest_color=no
+)
+set_tests_properties(lichtfeld_row_map_tests PROPERTIES
+    LABELS "fast"
+    TIMEOUT 60
+)
+
 add_executable(lichtfeld_tls_distrust_tests test_tls_distrust.cpp)
 target_include_directories(lichtfeld_tls_distrust_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/core/include)
 target_link_libraries(lichtfeld_tls_distrust_tests PRIVATE GTest::gtest_main OpenSSL::SSL OpenSSL::Crypto)

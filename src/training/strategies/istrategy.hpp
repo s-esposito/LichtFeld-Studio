@@ -28,6 +28,7 @@ namespace lfs::training {
     struct FastGSFusedMrnfHooks;
 
     class CameraDataset;
+    class RowMap;
 
     /**
      * @brief Strategy interface for Gaussian splatting optimization.
@@ -52,6 +53,10 @@ namespace lfs::training {
         /// Visits row-indexed strategy aux tensors (vis counts, error maxima, free
         /// masks) so a Morton reorder permutes them with the model.
         virtual void for_each_gaussian_row(const std::function<void(lfs::core::Tensor&)>&) {}
+
+        // Records each change of the rows (densification, pruning, compaction) into map, or none when null; not owned.
+        // For an optimizer with per-row state of its own (--optimizer optgs). False: this strategy cannot record them.
+        virtual bool set_row_map(RowMap* /*map*/) { return false; }
 
         virtual bool is_refining(int iter) const = 0;
         [[nodiscard]] virtual lfs::core::Tensor rendered_support_counts() const { return {}; }

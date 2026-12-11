@@ -20,6 +20,12 @@
 // follow the reference MCMC (gsplat's relocate and sample_add, LichtFeld's Adam): a relocation zeroes those of its
 // sources and of the relocated rows; an addition zeroes those of the added rows only, the sources keeping theirs.
 // Where the moments are zeroed, t restarts with them.
+//
+// The other densifiers follow optgs's PyTorch reference (optgs/scene_trainer/optimizer): a split's parent and children
+// are all CHILD of the parent (relocate, after grow_to for children appended at the end); a pruned row is dropped
+// (clear, or select for a compaction, whose survivors keep everything); a Gaussian with no parent (MRNF's seeds) is NEW,
+// with a random latent state as at scene start (seed); an opacity reset zeroes the opacity moments of every row
+// (reset_opacity_moments).
 
 #include "core/tensor.hpp"
 
@@ -39,6 +45,8 @@ namespace lfs::training {
             using namespace lfs::core;
             source_ = Tensor::arange(int64_t{0}, static_cast<int64_t>(n), int64_t{1}, Device::CUDA, DataType::Int32);
             origin_ = Tensor::zeros(TensorShape({n}), Device::CUDA, DataType::Int32);
+            marked_n_ = n;
+            reset_opacity_moments_ = false;
         }
         bool empty() const { return !source_.is_valid(); }
         size_t size() const { return source_.is_valid() ? source_.numel() : 0; }
@@ -63,6 +71,46 @@ namespace lfs::training {
             source_ = lfs::core::Tensor::cat({source_, source_.index_select(0, from)}, 0);
             origin_ = lfs::core::Tensor::cat({origin_, derived(from, New)}, 0);
         }
+
+        // Rows appended at the end, up to n rows, FRESH until a later call says where they come from (a split's children
+        // appended: grow_to, then relocate onto them).
+        void grow_to(size_t n) {
+            if (empty() || n <= size())
+                return;
+            const size_t added = n - size();
+            source_ = lfs::core::Tensor::cat({source_, filled(added, -1)}, 0);
+            origin_ = lfs::core::Tensor::cat({origin_, filled(added, Fresh)}, 0);
+        }
+
+        // Rows (int64) made from themselves: their Gaussian changed (a split parent whose child was dropped), so their
+        // moments restart as a CHILD's.
+        void mark_children(const lfs::core::Tensor& rows) {
+            if (empty() || rows.numel() == 0)
+                return;
+            origin_.index_put_(rows, derived(rows, Child));
+        }
+
+        // Rows (int64) that hold Gaussians with no parent (MRNF's seeds): NEW, a random latent state. optgs.cpp wants a
+        // NEW row to name a row of the session, of which it takes nothing: row 0. FRESH if the session had none.
+        void seed(const lfs::core::Tensor& rows) {
+            if (empty() || rows.numel() == 0)
+                return;
+            const bool any = marked_n_ > 0;
+            source_.index_put_(rows, filled(rows.numel(), any ? 0 : -1));
+            origin_.index_put_(rows, filled(rows.numel(), any ? New : Fresh));
+        }
+
+        // Only rows `keep` (int64, ascending), in that order: a compaction. The survivors keep everything.
+        void select(const lfs::core::Tensor& keep) {
+            if (empty())
+                return;
+            source_ = source_.index_select(0, keep).contiguous();
+            origin_ = origin_.index_select(0, keep).contiguous();
+        }
+
+        // Every row's opacity moments zeroed at the next step, the rest kept (an opacity reset).
+        void reset_opacity_moments() { reset_opacity_moments_ = true; }
+        bool opacity_moments_reset() const { return reset_opacity_moments_; }
 
         // Rows (int64) whose state is dropped: deleted rows, kept in place until something takes them.
         void clear(const lfs::core::Tensor& rows) {
@@ -98,6 +146,8 @@ namespace lfs::training {
         }
 
         lfs::core::Tensor source_, origin_;
+        size_t marked_n_ = 0;
+        bool reset_opacity_moments_ = false;
     };
 
 } // namespace lfs::training

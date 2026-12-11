@@ -721,6 +721,9 @@ namespace lfs::training {
         AdamOptimizer& active_gaussian_optimizer();
         [[nodiscard]] lfs::core::param::OptimizationParameters popspa_step_parameters() const;
         void preserve_active_popspa_parameters(lfs::core::param::TrainingParameters& update) const;
+        // --optimizer optgs: applies optgs's settings to a parameter update, or false (logged) for an update it cannot
+        // run with, which is then ignored.
+        bool keep_optgs_parameters(lfs::core::param::TrainingParameters& update) const;
         void consume_popspa_project_snapshot(int completed_iteration);
         std::expected<void, std::string> initialize_camera_loss_heatmap(
             const std::vector<std::shared_ptr<lfs::core::Camera>>& cameras);

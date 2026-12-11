@@ -1201,7 +1201,9 @@ namespace lfs::training {
             }
         }
 
-        if (_bounds_valid && !noise_injected_fused) {
+        // With an external step (--optimizer optgs), which steps once every few views, step() adds the noise after
+        // each of those steps instead: once per update.
+        if (_bounds_valid && !noise_injected_fused && !_optimizer->has_external_step()) {
             inject_noise(iter);
         }
         if (!already_folded_sparse && peak_rows_on()) {
@@ -1229,6 +1231,8 @@ namespace lfs::training {
         }
         if (_temporal_motion)
             _temporal_motion->for_each_row_tensor(visit);
+        if (_row_map)
+            _row_map->for_each_row_tensor(visit);
     }
 
     bool MRNF::is_refining(int iter) const {
@@ -1504,6 +1508,8 @@ namespace lfs::training {
             _temporal_motion->reset_rows(indices);
         mark_as_free(indices);
         set_deleted_mask_rows(*_splat_data, _free_mask, indices, true);
+        if (_row_map)
+            _row_map->clear(indices);
 
         // A freed slot starts its peak rows afresh for the child that fills it.
         for (auto* rows : {&_blend_peak, &_step_blend_peak, &_renders}) {
@@ -2076,6 +2082,18 @@ namespace lfs::training {
             if (_temporal_motion && appended > 0)
                 _temporal_motion->append_copies(inherited_motion.slice(0, append_start, append_start + appended));
             n_append += appended;
+            if (_row_map) {
+                // A split for an optimizer with per-row state: the parent, now one child, and the other child are both
+                // CHILD of the parent (optgs's PyTorch split). A parent whose child was dropped (no capacity) is one.
+                const size_t inherited = append_start + appended;
+                if (inherited > 0) {
+                    _row_map->grow_to(static_cast<size_t>(_splat_data->size()));
+                    _row_map->relocate(chunk_indices.slice(0, 0, inherited).contiguous(),
+                                       split_child_rows(filled, rows_before_append, appended));
+                }
+                if (inherited < count)
+                    _row_map->mark_children(chunk_indices.slice(0, inherited, count).contiguous());
+            }
             if (_ray_depth_state.is_valid() && append_start + appended > 0) {
                 const Tensor child_rows = split_child_rows(filled, rows_before_append, appended);
                 const size_t inherited = append_start + appended;
@@ -2432,6 +2450,9 @@ namespace lfs::training {
         _edge_view_scores = Tensor();
         _edge_view_scores_clean = false;
 
+        // The survivors keep their per-row state (optgs's PyTorch prune).
+        if (_row_map)
+            _row_map->select(valid_indices);
         remap_frozen_ranges_after_compaction(*_splat_data, valid_indices, old_size);
         apply_frozen_ranges_to_optimizer(*_splat_data, *_optimizer);
         ensure_mean_step_far_mask();
@@ -2901,8 +2922,14 @@ namespace lfs::training {
         auto [filled, remaining_after_fill] = fill_free_slots_with_data(
             pos, rot, scl, sh0_t, shN, opa, static_cast<int64_t>(count), &shn_batch);
         const size_t append_start = count - static_cast<size_t>(remaining_after_fill);
-        append_child_rows(pos, rot, scl, sh0_t, shN, opa, append_start, count, &shn_batch);
+        const size_t rows_before_append = static_cast<size_t>(_splat_data->size());
+        const size_t appended = append_child_rows(pos, rot, scl, sh0_t, shN, opa, append_start, count, &shn_batch);
         shn_batch.flush();
+        // Gaussians with no parent: a random latent state for an optimizer with per-row state, as at scene start.
+        if (_row_map && append_start + appended > 0) {
+            _row_map->grow_to(static_cast<size_t>(_splat_data->size()));
+            _row_map->seed(split_child_rows(filled, rows_before_append, appended));
+        }
         LOG_INFO("MRNF: added {} blob seeds{}", count, surfel_mode() ? " (Zone-B visual)" : "");
         LFS_COUNTER_ADD("strategy.mrnf.blob_seed", count);
         return count;
@@ -3075,6 +3102,9 @@ namespace lfs::training {
                                          screen_share_shrink_active(iter) ? 1.f : 0.f);
             }
             _optimizer->step(iter);
+            if (_optimizer->has_external_step() && _optimizer->external_stepped() && _bounds_valid &&
+                iter < static_cast<int>(_params->stop_refine))
+                inject_noise(iter);
             if (_temporal_motion) {
                 _temporal_motion->step(
                     {.step = static_cast<std::uint64_t>(iter),

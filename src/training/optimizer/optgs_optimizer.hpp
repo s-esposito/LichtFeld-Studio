@@ -38,10 +38,13 @@ namespace lfs::training {
                                                                                   const std::string& model_path);
         ~OptgsOptimizer();
 
-        // In place of Adam's step, after one view's backward added its gradient. Returns true when it stepped (every
-        // kViewsPerStep views), false while the gradients accumulate: the caller must then keep them.
-        // On a failure it returns true (the gradients may be cleared) and error() says why.
-        bool step(lfs::core::SplatData& model, AdamOptimizer& gradients);
+        // In place of Adam's step, after the backward of iteration `iteration` (one view) added its gradient. Returns
+        // true when it stepped, false while the gradients accumulate: the caller must then keep them. It steps at the
+        // iterations one before a multiple of kViewsPerStep, so that a strategy refining at a multiple of it (the
+        // optgs settings round refine_every so) changes the rows between two steps, with no gradient pending, as in
+        // optgs's PyTorch reference. On a failure it returns true (the gradients may be cleared) and error() says why.
+        bool step(int iteration, lfs::core::SplatData& model, AdamOptimizer& gradients);
+        static bool steps_at(int iteration) { return iteration % kViewsPerStep == kViewsPerStep - 1; }
 
         // The last failure, or empty. Training stops on one.
         const std::string& error() const { return error_; }
@@ -57,7 +60,6 @@ namespace lfs::training {
 
         std::unique_ptr<optgs::OptgsModel> model_;
         optgs::Session* session_ = nullptr;
-        int views_ = 0;
         int steps_done_ = 0;
         std::string error_;
         RowMap row_map_;

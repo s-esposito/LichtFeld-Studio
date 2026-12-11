@@ -567,6 +567,10 @@ namespace lfs::training {
                 second_positions, second_rotations, second_scales,
                 second_sh0, second_shN, second_opacities, chunk_count, &shn_batch);
             const int64_t chunk_filled = chunk_count - remaining;
+            // A split for an optimizer with per-row state: the parent, now one child, and the other child are both
+            // CHILD of the parent (optgs's PyTorch split), here for the children placed in free slots.
+            if (_row_map && chunk_filled > 0)
+                _row_map->relocate(chunk_idxs.slice(0, 0, chunk_filled), filled_indices);
             if (_temporal_motion && chunk_filled > 0) {
                 _temporal_motion->replace_rows(filled_indices, inherited_motion.slice(0, 0, chunk_filled),
                                                reset_motion.slice(0, 0, chunk_filled));
@@ -589,6 +593,9 @@ namespace lfs::training {
                         "ImprovedGS+ densify stopped: capacity-ensure failed for {} -> {} rows "
                         "(this chunk's appends skipped)",
                         old_size, old_size + n_remaining);
+                    // These parents were split in place, their other child dropped.
+                    if (_row_map)
+                        _row_map->mark_children(chunk_idxs.slice(0, chunk_filled, chunk_count));
                     return;
                 }
                 if (_temporal_motion)
@@ -642,6 +649,12 @@ namespace lfs::training {
                 _optimizer->extend_state_for_new_params(ParamType::Opacity, n_remaining);
                 if (_temporal_motion)
                     _temporal_motion->append_copies(inherited_motion.slice(0, chunk_filled, chunk_count));
+                // The split, for the children appended.
+                if (_row_map) {
+                    _row_map->grow_to(static_cast<size_t>(_splat_data->size()));
+                    _row_map->relocate(chunk_idxs.slice(0, chunk_filled, chunk_count),
+                                       new_indices.to(lfs::core::DataType::Int64));
+                }
             }
             shn_batch.flush();
         }
@@ -667,6 +680,8 @@ namespace lfs::training {
         if (state) {
             state->exp_avg.zero_();
         }
+        if (_row_map)
+            _row_map->reset_opacity_moments();
     }
 
     lfs::core::Tensor ImprovedGSPlus::edge_score_scratch(const int iter) {
@@ -837,6 +852,8 @@ namespace lfs::training {
         }
         if (_temporal_motion)
             _temporal_motion->for_each_row_tensor(visit);
+        if (_row_map)
+            _row_map->for_each_row_tensor(visit);
     }
 
     bool ImprovedGSPlus::is_refining(int iter) const {
@@ -979,6 +996,8 @@ namespace lfs::training {
             _temporal_motion->reset_rows(prune_indices);
         mark_as_free(prune_indices);
         set_deleted_mask_rows(*_splat_data, _free_mask, prune_indices, true);
+        if (_row_map)
+            _row_map->clear(prune_indices);
 
         // Zero out quaternion to trigger early exit in preprocessing kernel
         // Deleted rows are now also tracked explicitly via splat_data.deleted().

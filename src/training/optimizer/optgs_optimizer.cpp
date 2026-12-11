@@ -119,12 +119,11 @@ namespace lfs::training {
             model_->library()->api().session_free(session_);
     }
 
-    bool OptgsOptimizer::step(lfs::core::SplatData& model, AdamOptimizer& gradients) {
+    bool OptgsOptimizer::step(const int iteration, lfs::core::SplatData& model, AdamOptimizer& gradients) {
         if (!error_.empty())
             return true;
-        if (++views_ < kViewsPerStep)
+        if (!steps_at(iteration))
             return false;
-        views_ = 0;
         error_ = run_step(model, gradients);
         if (!error_.empty())
             LOG_ERROR("{}", error_);
@@ -155,7 +154,8 @@ namespace lfs::training {
             const Tensor origin = row_map_.origin().to(DataType::UInt8);
             const optgs::GaussiansView set = values.view();
             if (const int st = api.session_set_gaussians_device(session_, &set, row_map_.source().ptr<int32_t>(),
-                                                                origin.ptr<uint8_t>(), 0);
+                                                                origin.ptr<uint8_t>(),
+                                                                row_map_.opacity_moments_reset() ? optgs::RESET_OPACITY_MOMENTS : 0u);
                 st != optgs::OK)
                 return std::format("optgs optimizer: setting the Gaussians failed: {}", text(st));
         }
@@ -191,8 +191,8 @@ namespace lfs::training {
             const Tensor all = Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int64);
             sh_value::scatter_canonical_into_shN(model, all, sh.slice(1, 1, 1 + rest).contiguous());
         }
-        // optgs steps every row (RunParams::active_only 0), soft-deleted ones too. A deleted row stays dead by its zero
-        // rotation until MCMC relocates onto it: keep it zero.
+        // optgs steps every row by default (RunParams::active_only 0), soft-deleted ones too. A deleted row stays dead
+        // by its zero rotation until a strategy reuses it: keep it zero.
         if (model.has_deleted_mask()) {
             const Tensor deleted = model.deleted().slice(0, 0, n).nonzero().squeeze(-1);
             if (deleted.numel() > 0)

@@ -69,7 +69,7 @@ namespace lfs::training::optgs {
         if (!handle)
             return std::unexpected(std::format(
                 "optgs optimizer: cannot load '{}' ({}). Set --optgs-library or $OPTGS_LIBRARY to liboptgs.so from a "
-                "CUDA build of optgs.cpp with -DOPTGS_BUILD_SHARED=ON.",
+                "build of optgs.cpp with -DOPTGS_CUDA=ON -DOPTGS_BUILD_SHARED=ON.",
                 path, error));
 
         const auto version = reinterpret_cast<uint32_t (*)()>(find_symbol(handle, "optgs_api_version"));

@@ -75,7 +75,6 @@
 #include "rasterization/gsplat/Ops.h"
 #include "rasterization/gsplat_rasterizer.hpp"
 #include "strategies/istrategy.hpp"
-#include "strategies/mcmc.hpp"
 #include "strategies/strategy_factory.hpp"
 #include "strategies/strategy_utils.hpp"
 #include "training/kernels/camera_loss_heatmap.cuh"
@@ -204,17 +203,36 @@ namespace lfs::training {
         // --optimizer optgs (optimizer/optgs_optimizer.hpp): what it cannot run with yet, as a reason, or empty.
         std::string optgs_unsupported(const lfs::core::param::TrainingParameters& params) {
             const auto& opt = params.optimization;
-            if (lfs::core::param::canonical_strategy_name(opt.strategy) != lfs::core::param::kStrategyMCMC)
-                return std::format("it runs with --strategy mcmc only for now (got {})", opt.strategy);
+            if (!lfs::core::param::is_valid_strategy_name(opt.strategy))
+                return std::format("unknown strategy {}", opt.strategy);
             if (opt.gut)
                 return "it needs the FastGS rasterizer, without --gut";
             if (params.temporal_training)
                 return "temporal training is not supported";
             if (opt.enable_sparsity)
                 return "sparsity (PopSpa) is not supported";
-            if (opt.use_bilateral_grid || opt.ppisp_active() || opt.pose_opt || opt.use_depth_loss ||
-                opt.use_normal_loss)
-                return "appearance models, pose optimization and depth or normal losses are not supported";
+            // The model steps the Gaussians alone: no other parameters or losses that it was not trained with.
+            std::vector<std::string_view> unsupported;
+            if (opt.use_exposure_correction)
+                unsupported.push_back("exposure correction");
+            if (opt.use_bilateral_grid)
+                unsupported.push_back("bilateral grid");
+            if (opt.use_ppisp)
+                unsupported.push_back("PPISP");
+            if (opt.pose_opt)
+                unsupported.push_back("pose refinement");
+            if (opt.use_depth_loss)
+                unsupported.push_back("depth loss");
+            if (opt.use_normal_loss)
+                unsupported.push_back("normal loss");
+            if (!unsupported.empty()) {
+                std::string list;
+                for (const auto name : unsupported)
+                    list += (list.empty() ? "" : ", ") + std::string(name);
+                return std::format("turn off {}: it does not support appearance models, pose refinement or depth and "
+                                   "normal losses yet",
+                                   list);
+            }
             return {};
         }
 
@@ -240,8 +258,14 @@ namespace lfs::training {
             set(opt.densify_structure_weight, 0.0f, "densify_structure_weight");
             set(opt.color_variance_weight, 0.0f, "color_variance_weight");
             set(opt.sh_degree_interval, size_t{1}, "sh_degree_interval");
+            // Densification between two optgs steps (OptgsOptimizer::step): at multiples of the views per step.
+            constexpr size_t views = OptgsOptimizer::kViewsPerStep;
+            set(opt.refine_every, std::max(views, (opt.refine_every + views / 2) / views * views), "refine_every");
+            set(opt.stop_refine, opt.stop_refine / views * views, "stop_refine");
             // The model was trained on fixed cameras.
             set(opt.calibration_correction, false, "calibration_correction");
+            // The crop box's damping scales Adam's step, which optgs's replaces.
+            set(opt.cropbox_lr_scale, 1.0f, "cropbox_lr_scale");
         }
 
         // Extra free VRAM densification keeps after each recovered OOM.
@@ -4496,14 +4520,19 @@ namespace lfs::training {
             strategy_->set_training_dataset(train_dataset_);
             strategy_->initialize(get_runtime_optimization_params());
             if (optgs_) {
+                // Frozen rows are held by Adam's step, which optgs's replaces: optgs would move them.
+                if (strategy_->get_model().has_frozen_ranges())
+                    return std::unexpected("optgs optimizer: frozen Gaussians (--add-splat, noise infill) are not "
+                                           "supported");
                 // Adam's step becomes optgs's: the strategy calls it as before, and its zero_grad keeps the
                 // gradients while they add up over a step's views.
-                strategy_->get_optimizer().set_external_step([this](int) {
-                    return optgs_->step(strategy_->get_model(), strategy_->get_optimizer());
+                strategy_->get_optimizer().set_external_step([this](const int iteration) {
+                    return optgs_->step(iteration, strategy_->get_model(), strategy_->get_optimizer());
                 });
-                // optgs_unsupported() lets MCMC alone through.
-                if (auto* mcmc = dynamic_cast<MCMC*>(strategy_.get()))
-                    mcmc->set_row_map(&optgs_->row_map());
+                if (!strategy_->set_row_map(&optgs_->row_map()))
+                    return std::unexpected(std::format("optgs optimizer: the {} strategy cannot record its changes "
+                                                       "of the Gaussians",
+                                                       strategy_->strategy_type()));
             }
             apply_frozen_ranges_to_optimizer(
                 splat,
@@ -5412,12 +5441,25 @@ namespace lfs::training {
                 return;
             }
             preserve_active_popspa_parameters(accepted);
+            if (!keep_optgs_parameters(accepted))
+                return;
             bg_image_path_changed =
                 accepted.optimization.bg_image_path != current.optimization.bg_image_path;
             params_ = accepted;
             pending_params_.reset();
         }
         apply_param_side_effects(accepted, bg_image_path_changed);
+    }
+
+    bool Trainer::keep_optgs_parameters(lfs::core::param::TrainingParameters& update) const {
+        if (!optgs_)
+            return true;
+        if (const auto unsupported = optgs_unsupported(update); !unsupported.empty()) {
+            LOG_WARN("optgs optimizer: parameter update ignored: {}", unsupported);
+            return false;
+        }
+        apply_optgs_settings(update.optimization);
+        return true;
     }
 
     void Trainer::set_lpips_weights_preparer(std::function<std::optional<core::nn::WeightFile>()> preparer) {
@@ -5437,6 +5479,8 @@ namespace lfs::training {
             update = std::move(pending_params_);
             pending_params_.reset();
             preserve_active_popspa_parameters(*update);
+            if (!keep_optgs_parameters(*update))
+                return;
             bg_image_path_changed =
                 update->optimization.bg_image_path != params_.optimization.bg_image_path;
             params_ = *update;
@@ -10913,8 +10957,9 @@ namespace lfs::training {
                                         // The next step's post_backward noise is fused only when nothing
                                         // reads the model between this backward and that post_backward.
                                         const int total_iterations = get_total_iterations();
+                                        // optgs: the strategy adds its noise after each optgs step instead.
                                         const bool allow_noise =
-                                            !pose_refinement_ && iter < total_iterations &&
+                                            !optgs_ && !pose_refinement_ && iter < total_iterations &&
                                             !(evaluator_->is_enabled() && evaluator_->should_evaluate(iter, total_iterations)) &&
                                             std::find(step_params.save_steps.begin(), step_params.save_steps.end(),
                                                       static_cast<size_t>(iter)) == step_params.save_steps.end() &&
@@ -13619,6 +13664,15 @@ namespace lfs::training {
             restore_popspa ? popspa_optimizer_.get() : nullptr, calibration_correction_.get(), skybox_.get());
         if (!result) {
             return result;
+        }
+        if (optgs_) {
+            // The checkpoint's parameters replaced the run's: optgs's settings again. Its per-Gaussian state is not
+            // in checkpoints: the session starts anew on the loaded Gaussians.
+            if (const auto unsupported = optgs_unsupported(params_); !unsupported.empty())
+                return std::unexpected("optgs optimizer: " + unsupported);
+            apply_optgs_settings(params_.optimization);
+            LOG_WARN("optgs optimizer: checkpoints hold no optgs state; its optimizer state restarts from the "
+                     "loaded Gaussians");
         }
         // The checkpoint committed its PPISP weights, even if later model setup fails.
         reset_evaluation_appearance();

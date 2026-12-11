@@ -7,6 +7,7 @@
 #include "istrategy.hpp"
 
 #include "optimizer/adam_optimizer.hpp"
+#include "optimizer/row_map.hpp"
 #include "optimizer/scheduler.hpp"
 #include "strategy_utils.hpp"
 #include "trainer.hpp"
@@ -57,6 +58,11 @@ namespace lfs::training {
         const lfs::core::SplatData& get_model() const override { return *_splat_data; }
 
         void remove_gaussians(const lfs::core::Tensor& mask) override;
+        // Records each split, removal and opacity reset into map (IStrategy::set_row_map).
+        bool set_row_map(RowMap* map) override {
+            _row_map = map;
+            return true;
+        }
 
         // IStrategy interface - optimizer access
         AdamOptimizer& get_optimizer() override {
@@ -100,6 +106,7 @@ namespace lfs::training {
 
     private:
         std::unique_ptr<TemporalMotionState> _temporal_motion;
+        RowMap* _row_map = nullptr; // not owned
         friend class ::CropDampingStrategyTest_IgsPlusRejectedRowsAreNeverSampledAtZeroScale_Test;
         friend class ::MRNFStrategyTest_FreeSlotCountIsExactPastFloat32Precision_Test;
 

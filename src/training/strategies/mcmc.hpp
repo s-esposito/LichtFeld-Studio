@@ -73,9 +73,11 @@ namespace lfs::training {
         void set_optimization_params(const lfs::core::param::OptimizationParameters& params) override;
         void restart_mean_lr() override;
 
-        // Records each change of the rows (relocation, appended copies, removal) into map, or none when null. Not
-        // owned.
-        void set_row_map(RowMap* map) { _row_map = map; }
+        // Records each relocation, appended copy and removal into map (IStrategy::set_row_map).
+        bool set_row_map(RowMap* map) override {
+            _row_map = map;
+            return true;
+        }
 
         // Exposed for testing
         int add_new_gs_test() { return add_new_gs(); }
