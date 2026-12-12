@@ -50,6 +50,18 @@ namespace {
 #endif
     }
 
+    // optgs steps SH-rest as fp32: stored as 16-bit codes it would be decoded into a full fp32 copy and encoded
+    // again around every step, with the copy held besides the codes. For a run launched with --optimizer optgs, and
+    // unless LFS_SH_VALUE_QUANT is set, SH-rest stays fp32 for the whole session, as on GPUs without fp16 storage.
+    // Before anything is allocated: the setting is process-wide.
+    void keepShRestFp32ForOptgs(const lfs::core::param::TrainingParameters& params) {
+        if (params.optimization.optimizer != "optgs" ||
+            lfs::core::environment::value("LFS_SH_VALUE_QUANT").has_value())
+            return;
+        if (lfs::core::environment::set_value("LFS_SH_VALUE_QUANT", "0"))
+            LOG_INFO("optgs optimizer: SH-rest stored as fp32 (no 16-bit codes), stepped in place");
+    }
+
     void publishResolvedUserPaths() {
         // Publish canonical paths for Python plugins; native code calls UserPaths directly.
         const auto paths = lfs::core::UserPaths::resolve();
@@ -153,6 +165,7 @@ namespace {
 #endif
                 LOG_INFO("LichtFeld Studio");
                 LOG_INFO("version {} | tag {}", GIT_TAGGED_VERSION, GIT_COMMIT_HASH_SHORT);
+                keepShRestFp32ForOptgs(*mode.params);
 
                 // Driver-level tuning must precede *any* CUDA call, including the pre-flight
                 // gate and the cudaFree(nullptr) inside analyzeCudaContextDistribution.

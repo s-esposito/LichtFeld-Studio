@@ -140,7 +140,8 @@ The model was not trained with densification, so the scores check that nothing b
 - LichtFeld uses optgs.cpp API v5 (bound columns since v4; `-DOPTGS_CUDA=ON`): the session reads the gradients in AdamOptimizer's buffers
   and updates the model's tensors in place (bound columns), with no copy of either on either side. It is created once
   from a host copy; its per-row state is remapped only when the strategy changed the rows (`RowMap::changed`). shN is
-  bound in place when stored as fp32; its default 16-bit codes go through a canonical fp32 copy each step.
+  bound in place when stored as fp32, as it is for a run launched with optgs; 16-bit codes (optgs chosen later in
+  the GUI) go through a canonical fp32 copy each step.
 - Settings: optgs's two step variants are exposed as `--optgs-active-only` (only the Gaussians with a gradient, their
   neighbours searched every step: the model's released config) and `--optgs-knn-every N` (otherwise; default 100).
   Backend and device stay fixed (CUDA device 0, where LichtFeld's tensors are).
@@ -213,4 +214,5 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 4bc802b06 | Clamp and normalize the inputs before each step | IGS+ mean 25.59 to 25.90, wall unchanged |
 | 407831949 | API v5; active_only still searches every step | MCMC 25.50, 226 s |
 | 55abefd8b | RowMap marked changed only by real changes: the refine undo snapshot read it every iteration, so every step remapped the engine's state | MCMC 25.50, 226 to 206 s; IGS+ 25.63, 193 to 179 s; update step 27.8 to 25.0 ms, 310 to 28 MB copied |
-| (next) | No Adam moments under optgs (the engine keeps its own): AdamConfig::moments off, gradients only | peak VRAM MCMC 3940 to 3790, IGS+ 3852 to 3698, MRNF 3950 to 3834 MiB; PSNR 25.42 / 25.73 / 26.15; Adam unchanged (IGS+ 26.91, MRNF 27.44) |
+| a65606a08 | No Adam moments under optgs (the engine keeps its own): AdamConfig::moments off, gradients only | peak VRAM MCMC 3940 to 3790, IGS+ 3852 to 3698, MRNF 3950 to 3834 MiB; PSNR 25.42 / 25.73 / 26.15; Adam unchanged (IGS+ 26.91, MRNF 27.44) |
+| (next) | SH-rest kept fp32 for runs launched with optgs (no 16-bit codes, so no fp32 scratch and no decode/encode per step) | peak VRAM MCMC 3790 to 3666, IGS+ 3698 to 3582, MRNF 3834 to 3740 MiB; PSNR 25.57 / 25.81 / 26.10; Adam unchanged |
