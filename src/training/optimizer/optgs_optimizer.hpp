@@ -8,7 +8,7 @@
 // backpropagates as usual, on the deferred backward path that leaves the gradients in AdamOptimizer's buffers; this
 // class takes the update step from them. AdamOptimizer adds up the gradients of several views before each step
 // (--views-per-update; by default kOptgsViewsPerStep, what the model was trained on). The optgs session reads those
-// gradients and updates the model's tensors in place (optgs.cpp's bound columns, API version 4), keeping no copy of
+// gradients and updates the model's tensors in place (optgs.cpp's bound columns, API version 5), keeping no copy of
 // either; between steps the strategy densifies the model, as recorded in row_map(), and the session's per-row state
 // follows.
 
