@@ -263,7 +263,8 @@ namespace lfs::training {
 
             // Joint codec: zero packed moment rows via optimizer GPU path (uint8
             // index_put_ is not supported). Grad zero still runs below for non-SH.
-            if (state->is_joint()) {
+            // Without moments (optgs) the reset is a no-op and the swizzled shN grad is zeroed the same way.
+            if (state->is_joint() || !optimizer.keeps_moments()) {
                 optimizer.reset_state_at_indices(param_type, indices);
                 if (param_type == ParamType::ShN) {
                     const auto layout_rest = shN_layout_rest;
@@ -2267,6 +2268,13 @@ namespace lfs::training {
                 // grow-only zero bounds (free-zero moments after compact).
                 ensure_joint_bounds_capacity(state->joint_bounds, new_size, cap,
                                              Device::CUDA, /*zero_all=*/true);
+            } else if (!_optimizer->keeps_moments()) {
+                // Gradients only (optgs): rebuilt below at the compacted size.
+                state->size = pt == ParamType::ShN ? lfs::core::sh_swizzled_float_count(new_size, layout_rest_u32)
+                                                   : new_size;
+                const size_t rows = cap > 0 ? cap : new_size;
+                state->capacity =
+                    pt == ParamType::ShN ? lfs::core::sh_swizzled_float_count(rows, layout_rest_u32) : rows;
             } else if (pt == ParamType::ShN) {
                 compact_shN_swizzled(state->exp_avg, cap, 128);
                 state->size = lfs::core::sh_swizzled_float_count(new_size, layout_rest_u32);
@@ -2291,7 +2299,7 @@ namespace lfs::training {
                 } else {
                     state->grad = {};
                 }
-            } else if (state->exp_avg.is_valid()) {
+            } else if (state->exp_avg.is_valid() || !_optimizer->keeps_moments()) {
                 // Param shape for this type (means/sh0/etc.)
                 Tensor* param_t = nullptr;
                 switch (pt) {

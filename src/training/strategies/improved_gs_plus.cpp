@@ -437,14 +437,15 @@ namespace lfs::training {
         // no-op for joint state — no scales exist); legacy codec keeps the fused fast path.
         {
             auto* probe = _optimizer->get_state_mutable(ParamType::Means);
-            const bool joint_codec = probe && probe->is_joint();
+            // Without moments (optgs) only the gradients are reset, through the same per-row path.
+            const bool joint_codec = probe && (probe->is_joint() || !_optimizer->keeps_moments());
             if (joint_codec) {
                 auto reset_optimizer_state_at_indices = [&](ParamType param_type) {
                     auto* state = _optimizer->get_state_mutable(param_type);
                     if (!state)
                         return;
 
-                    if (state->is_joint()) {
+                    if (state->is_joint() || !_optimizer->keeps_moments()) {
                         _optimizer->reset_state_at_indices(param_type, sampled_idxs);
                         if (param_type == ParamType::ShN) {
                             if (layout_rest_u32 != 0 && state->grad.is_valid() && state->grad.numel() > 0) {
@@ -677,7 +678,7 @@ namespace lfs::training {
         }
 
         auto* state = _optimizer->get_state_mutable(ParamType::Opacity);
-        if (state) {
+        if (state && state->exp_avg.is_valid()) {
             state->exp_avg.zero_();
         }
         if (_row_map)
@@ -1015,7 +1016,7 @@ namespace lfs::training {
             if (!state)
                 return;
 
-            if (state->is_joint()) {
+            if (state->is_joint() || !_optimizer->keeps_moments()) {
                 _optimizer->reset_state_at_indices(param_type, prune_indices);
                 if (param_type == ParamType::ShN) {
                     const auto layout_rest =
@@ -1143,14 +1144,15 @@ namespace lfs::training {
         // for joint state); legacy codec relies on the fused fill kernel having zeroed scales.
         {
             auto* probe = _optimizer->get_state_mutable(ParamType::Means);
-            const bool joint_codec = probe && probe->is_joint();
+            // Without moments (optgs) only the gradients are reset, through the same per-row path.
+            const bool joint_codec = probe && (probe->is_joint() || !_optimizer->keeps_moments());
             if (joint_codec) {
                 auto reset_optimizer_state = [&](ParamType param_type) {
                     auto* state = _optimizer->get_state_mutable(param_type);
                     if (!state)
                         return;
 
-                    if (state->is_joint()) {
+                    if (state->is_joint() || !_optimizer->keeps_moments()) {
                         _optimizer->reset_state_at_indices(param_type, target_indices);
                         if (param_type == ParamType::ShN) {
                             if (layout_rest != 0 && state->grad.is_valid() && state->grad.numel() > 0) {

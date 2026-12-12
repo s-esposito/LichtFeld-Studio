@@ -51,6 +51,11 @@ namespace lfs::training {
 
         // Colors-only runs: positions, scales, rotations and opacities hold no moments and take no step.
         bool fixed_geometry = false;
+
+        // false: the optimizer only holds the gradients, for an external step that keeps its own per-Gaussian
+        // state (optgs, through set_external_step). No moments are allocated, grown or moved; step() needs the
+        // external step, and the fused Adam path is off.
+        bool moments = true;
     };
 
     struct AdamParamState {
@@ -59,7 +64,7 @@ namespace lfs::training {
         //   joint_bounds holds float4 per 256-splat block.
         lfs::core::Tensor exp_avg;
         lfs::core::Tensor joint_bounds; // [n_bounds, 4] fp32; joint codec only
-        int joint_bits = 0;             // 0=legacy, 8=SH, 16=non-SH
+        int joint_bits = 0;             // 0: no moments (AdamConfig::moments off), 8: SH, 16: non-SH
         int64_t step_count = 0;
         size_t capacity = 0; // Primitive rows, or float-layout cells for SH-rest (never packed bytes)
         size_t size = 0;     // Used size in the same units as capacity
@@ -168,6 +173,7 @@ namespace lfs::training {
         // Adam's own step at every view: what the strategies' per-view work (MCMC's and MRNF's noise) assumes.
         // Otherwise they do it after each update, when stepped() says the last step() updated.
         [[nodiscard]] bool steps_every_view() const { return !external_step_ && views_per_update_ == 1; }
+        [[nodiscard]] bool keeps_moments() const noexcept { return config_.moments; }
         [[nodiscard]] bool stepped() const { return stepped_; }
         FastGSFusedAdamState prepare_fastgs_fused_adam(int iteration, cudaStream_t execution_stream = nullptr);
         void commit_fastgs_fused_adam(int iteration);
@@ -344,6 +350,8 @@ namespace lfs::training {
         std::string param_name(ParamType type) const;
         void init_state(ParamType type, bool allocate_grad = false);
         void ensure_grad(ParamType type);
+        // Without moments (AdamConfig::moments off): grows the state's gradient rows to new_size, zeros appended.
+        void grow_gradients_only(AdamParamState& state, const std::string& name, size_t new_size);
         void step_param(ParamType type, int iteration, bool apply_sh_warmup);
         void validate_mean_step_far_mask();
         [[nodiscard]] bool ray_depth_bound();

@@ -704,6 +704,22 @@ set_tests_properties(lichtfeld_row_map_tests PROPERTIES
     TIMEOUT 60
 )
 
+# AdamOptimizer without moments: the gradients-only optimizer of --optimizer optgs (CUDA tensors)
+add_executable(lichtfeld_adam_without_moments_tests test_adam_without_moments.cpp)
+target_include_directories(lichtfeld_adam_without_moments_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/training)
+target_link_libraries(lichtfeld_adam_without_moments_tests PRIVATE lfs_training GTest::gtest_main CUDA::cudart)
+set_target_properties(lichtfeld_adam_without_moments_tests PROPERTIES
+    CXX_STANDARD 23
+    CXX_STANDARD_REQUIRED ON
+)
+add_test(NAME lichtfeld_adam_without_moments_tests
+    COMMAND $<TARGET_FILE:lichtfeld_adam_without_moments_tests> --gtest_color=no
+)
+set_tests_properties(lichtfeld_adam_without_moments_tests PROPERTIES
+    LABELS "fast"
+    TIMEOUT 60
+)
+
 add_executable(lichtfeld_tls_distrust_tests test_tls_distrust.cpp)
 target_include_directories(lichtfeld_tls_distrust_tests PRIVATE ${CMAKE_SOURCE_DIR}/src/core/include)
 target_link_libraries(lichtfeld_tls_distrust_tests PRIVATE GTest::gtest_main OpenSSL::SSL OpenSSL::Crypto)

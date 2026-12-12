@@ -364,8 +364,12 @@ namespace lfs::training::morton {
             const IdleArenaScratch& scratch,
             BoundsScratch& bounds_scratch) {
             auto* state = optimizer.get_state_mutable(ParamType::ShN);
-            if (state == nullptr || !state->is_joint() || !state->exp_avg.is_valid() ||
-                !state->joint_bounds.is_valid()) {
+            if (state == nullptr) {
+                return;
+            }
+            // Without moments (optgs) only the gradient is permuted.
+            const bool has_moments = state->is_joint() && state->exp_avg.is_valid() && state->joint_bounds.is_valid();
+            if (!has_moments && optimizer.keeps_moments()) {
                 return;
             }
             const auto rest = static_cast<std::uint32_t>(splat.max_sh_coeffs_rest());
@@ -389,6 +393,9 @@ namespace lfs::training::morton {
                     stream);
                 copy_back(state->grad, gathered, logical * sizeof(float), stream);
                 LFS_CUDA_CHECK_MSG(cudaStreamSynchronize(stream), "morton SH gradient permute");
+            }
+            if (!has_moments) {
+                return;
             }
 
             lfs::core::waitForCUDAStream(stream, state->exp_avg.stream());
@@ -475,12 +482,15 @@ namespace lfs::training::morton {
             }
             if (optimizer != nullptr && rest > 0) {
                 const auto* state = optimizer->get_state(ParamType::ShN);
-                if (state != nullptr && state->is_joint() && state->exp_avg.is_valid() &&
-                    state->joint_bounds.is_valid()) {
-                    if (state->grad.is_valid() && state->grad.dtype() == DataType::Float32 &&
-                        state->grad.numel() > 0) {
-                        bytes = std::max(bytes, core::sh_swizzled_float_count(n, rest) * sizeof(float));
-                    }
+                const bool has_moments = state != nullptr && state->is_joint() && state->exp_avg.is_valid() &&
+                                         state->joint_bounds.is_valid();
+                // permute_optimizer_shN permutes the SH gradient with the moments, or alone without any (optgs).
+                const bool permutes_grad = has_moments || (state != nullptr && !optimizer->keeps_moments());
+                if (permutes_grad && state->grad.is_valid() && state->grad.dtype() == DataType::Float32 &&
+                    state->grad.numel() > 0) {
+                    bytes = std::max(bytes, core::sh_swizzled_float_count(n, rest) * sizeof(float));
+                }
+                if (has_moments) {
                     if (core::sh_float4_slots_for_rest(rest) > 0) {
                         const std::size_t tiles = (n + R - 1) / R;
                         const std::size_t slot_bytes =

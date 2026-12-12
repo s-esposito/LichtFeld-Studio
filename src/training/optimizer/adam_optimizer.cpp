@@ -402,6 +402,9 @@ namespace lfs::training {
             keep_gradients_ = !stepped_;
             return;
         }
+        if (!config_.moments)
+            throw std::logic_error("AdamOptimizer::step: no moments are kept (AdamConfig::moments off) and no "
+                                   "external step is set");
         stepped_ = true;
         if (fused_step_iteration_ == iteration) {
             last_step_zeroed_gradients_ = true;
@@ -617,6 +620,13 @@ namespace lfs::training {
             // Force the direct/reserved allocator for shN so capacity is recorded even when
             // N already fits in the current swizzled block. Without this, the fast path in
             // extend_state_for_new_params trips on capacity()==0.
+            if (!config_.moments) {
+                // Gradients only, allocated at this capacity by the first get_grad().
+                state = AdamParamState{};
+                state.capacity = alloc_cap;
+                state.size = logical_size;
+                continue;
+            }
             const size_t prim_capacity = (type == ParamType::ShN)
                                              ? std::max(capacity, static_cast<size_t>(splat_data_.size()))
                                              : alloc_cap;
@@ -813,7 +823,7 @@ namespace lfs::training {
             }
         }
 
-        if (is_fixed(type)) {
+        if (is_fixed(type) || !config_.moments) {
             state.capacity = std::max(initial_cap, logical_size);
             state.size = logical_size;
             return;
@@ -877,6 +887,15 @@ namespace lfs::training {
         state.grad.set_name("adam." + name + ".grad");
         state.size = param_size;
         state.capacity = std::max(state.capacity, alloc_cap);
+    }
+
+    void AdamOptimizer::grow_gradients_only(AdamParamState& state, const std::string& name, const size_t new_size) {
+        if (new_size > state.capacity)
+            state.capacity = compute_new_capacity(state.capacity, new_size);
+        grow_grad_rows(state.grad, name, state.size, new_size, state.capacity);
+        if (state.grad.is_valid())
+            state.capacity = std::max(state.capacity, state.grad.capacity());
+        state.size = new_size;
     }
 
     void AdamOptimizer::step_param(ParamType type, const int iteration, const bool apply_sh_warmup) {
@@ -1114,6 +1133,8 @@ namespace lfs::training {
     FastGSFusedAdamState AdamOptimizer::prepare_fastgs_fused_adam(
         const int iteration,
         const cudaStream_t execution_stream) {
+        if (!config_.moments)
+            return {}; // not enabled: the external step updates
         validate_mean_step_far_mask();
         if (mean_step_far_mask_storage_.is_valid()) {
             mean_step_far_mask_storage_.sync_to_stream(execution_stream);
@@ -1413,6 +1434,8 @@ namespace lfs::training {
         }
 
         auto& state = states_[name];
+        if (!config_.moments)
+            return; // no moments to reset
 
         if (!state.is_joint() || !state.exp_avg.is_valid() || !state.joint_bounds.is_valid()) {
             LOG_WARN("reset_state_at_indices: {} joint packed/bounds invalid", name);
@@ -1541,6 +1564,10 @@ namespace lfs::training {
             LOG_WARN("extend_state_by_gather: {} param invalid", name);
             return;
         }
+        if (!config_.moments) {
+            grow_gradients_only(state, name, new_size);
+            return;
+        }
         if (!state.exp_avg.is_valid() || state.exp_avg.ndim() == 0) {
             LOG_WARN("extend_state_by_gather: {} state invalid", name);
             return;
@@ -1647,7 +1674,7 @@ namespace lfs::training {
         auto& param = get_param(type);
         auto& state = states_[name];
         if (type == ParamType::ShN &&
-            (splat_data_.max_sh_coeffs_rest() == 0 || !state.exp_avg.is_valid())) {
+            (splat_data_.max_sh_coeffs_rest() == 0 || (config_.moments && !state.exp_avg.is_valid()))) {
             return;
         }
 
@@ -1666,6 +1693,10 @@ namespace lfs::training {
 
         if (!param.is_valid() || param.shape().rank() == 0) {
             throw std::runtime_error("extend_state: " + name + " invalid");
+        }
+        if (!config_.moments) {
+            grow_gradients_only(state, name, new_size);
+            return;
         }
         if (!state.exp_avg.is_valid() || state.exp_avg.ndim() == 0) {
             throw std::runtime_error("extend_state: " + name + " state invalid");
@@ -2099,6 +2130,8 @@ namespace lfs::training {
                     }
                     LFS_DEBUG_ASSERT_MSG(state.capacity >= state.size,
                                          "add_new_params_gather(shN,joint): capacity < size");
+                } else if (!config_.moments) {
+                    grow_gradients_only(state, name, new_floats);
                 }
             }
             return;
@@ -2484,6 +2517,15 @@ namespace lfs::training {
             loaded_states.emplace(std::move(name), std::move(state));
         }
 
+        if (!config_.moments) {
+            // An external step keeps the state (AdamConfig::moments off): the checkpoint's moments are not used.
+            for (auto& [_, state] : loaded_states) {
+                state.exp_avg = {};
+                state.joint_bounds = {};
+                state.joint_bits = 0;
+            }
+        }
+
         const auto cpu_decode_finished = std::chrono::steady_clock::now();
         // Tensor::to(CUDA, stream) rehomes onto that handle; do not destroy it.
         cudaStream_t upload_stream = lfs::core::getCurrentCUDAStream();
@@ -2510,6 +2552,7 @@ namespace lfs::training {
         const auto gpu_upload_finished = std::chrono::steady_clock::now();
 
         loaded_config.sh_warmup = config_.sh_warmup;
+        loaded_config.moments = config_.moments;
         config_ = std::move(loaded_config);
         states_ = std::move(loaded_states);
         lazy_last_step_ = {};

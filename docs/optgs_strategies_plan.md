@@ -212,4 +212,5 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 3085bb7a9 | API v4: bound columns, no per-step copies | table above |
 | 4bc802b06 | Clamp and normalize the inputs before each step | IGS+ mean 25.59 to 25.90, wall unchanged |
 | 407831949 | API v5; active_only still searches every step | MCMC 25.50, 226 s |
-| (next) | RowMap marked changed only by real changes: the refine undo snapshot read it every iteration, so every step remapped the engine's state | MCMC 25.50, 226 to 206 s; IGS+ 25.63, 193 to 179 s; update step 27.8 to 25.0 ms, 310 to 28 MB copied |
+| 55abefd8b | RowMap marked changed only by real changes: the refine undo snapshot read it every iteration, so every step remapped the engine's state | MCMC 25.50, 226 to 206 s; IGS+ 25.63, 193 to 179 s; update step 27.8 to 25.0 ms, 310 to 28 MB copied |
+| (next) | No Adam moments under optgs (the engine keeps its own): AdamConfig::moments off, gradients only | peak VRAM MCMC 3940 to 3790, IGS+ 3852 to 3698, MRNF 3950 to 3834 MiB; PSNR 25.42 / 25.73 / 26.15; Adam unchanged (IGS+ 26.91, MRNF 27.44) |

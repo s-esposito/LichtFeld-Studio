@@ -331,6 +331,9 @@ namespace lfs::training {
         config.param_lrs["opacity"] = params.opacity_lr;
         config.sh_warmup = !lfs::core::param::is_mrnf_strategy(params.strategy);
         config.fixed_geometry = params.colors_only;
+        // optgs keeps its own per-Gaussian state (Adam moments of its gradient normalization, network state) and
+        // replaces Adam's step: the optimizer holds the gradients only.
+        config.moments = params.optimizer != "optgs";
 
         // Pre-allocate optimizer state capacity to avoid reallocations during training
         // This dramatically reduces peak memory usage by avoiding double-buffering during growth
