@@ -577,15 +577,6 @@ EXPECTED_NUMBER_ROWS = {
         100_000,
         True,
     ),
-    "views_per_update": (
-        "training.views_per_update",
-        "training.tooltip.views_per_update",
-        0,
-        1,
-        0,
-        64,
-        True,
-    ),
 }
 
 
@@ -812,13 +803,13 @@ def test_full_migration_inventory_and_schema_are_exact(lf):
     assert property_view.NUMBER_PROPS == tuple(EXPECTED_NUMBER_ROWS)
     assert property_view.BOOL_PROPS == tuple(EXPECTED_CHECKBOX_ROWS)
     assert property_view.SELECT_PROPS == tuple(EXPECTED_SELECT_ROWS)
-    assert len(property_view.MIGRATED_PROP_IDS) == 97
-    assert len(set(property_view.MIGRATED_PROP_IDS)) == 97
+    assert len(property_view.MIGRATED_PROP_IDS) == 96
+    assert len(set(property_view.MIGRATED_PROP_IDS)) == 96
 
     group_info = lf.ui.property_group_info("optimization")
     resolved_runs = property_view.resolve_runs(group_info)
     rendered = tuple(prop for run in resolved_runs for prop in run.prop_ids)
-    assert len(EXPECTED_RENDERED_PROP_IDS) == 129
+    assert len(EXPECTED_RENDERED_PROP_IDS) == 128
     assert len(rendered) == len(set(rendered)) == len(EXPECTED_RENDERED_PROP_IDS)
     assert set(rendered) == EXPECTED_RENDERED_PROP_IDS
 
@@ -838,6 +829,7 @@ def test_auto_advanced_roster_and_exclusions_follow_declaration_order(lf):
         "training_profile",
         "strategy",
         "optimizer",
+        "views_per_update",
         "optgs_library",
         "optgs_model",
         "ppisp_controller_activation_step",

@@ -486,6 +486,8 @@ class TrainingPanel(Panel):
         model.bind_func("label_optgs_library", lambda: tr("training.optgs.library"))
         model.bind_func("label_optgs_model", lambda: tr("training.optgs.model"))
         model.bind_func("label_sh_degree", lambda: tr("training_params.sh_degree"))
+        model.bind_func("label_views_per_update", lambda: tr("training.views_per_update"))
+        model.bind_func("label_views_per_update_auto", lambda: tr("training.views_per_update_auto"))
         model.bind_func(
             "label_depth_loss_mode", lambda: tr("training_params.depth_loss_mode")
         )
@@ -1023,6 +1025,11 @@ class TrainingPanel(Panel):
             "optimizer",
             lambda: p().optimizer if p() and p().has_params() else "adam",
             lambda v: self._set_optimizer(v),
+        )
+        model.bind(
+            "views_per_update_str",
+            lambda: str(p().views_per_update) if p() and p().has_params() else "0",
+            lambda v: self._set_int_param("views_per_update", v),
         )
         model.bind(
             "sh_degree_str",

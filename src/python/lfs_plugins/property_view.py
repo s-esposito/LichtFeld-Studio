@@ -94,7 +94,6 @@ NUMBER_PROPS = (
     "ppisp_controller_lr",
     "eval_mask_opacity",
     "optgs_knn_every",
-    "views_per_update",
 )
 
 BOOL_PROPS = (
@@ -143,6 +142,7 @@ BESPOKE_OR_HIDDEN = {
     "training_profile": "bespoke profile preset select",
     "strategy": "strategy conflict-confirmation select",
     "optimizer": "bespoke fixed-value string select",
+    "views_per_update": "bespoke select: Auto (0) and powers of two",
     "optgs_library": "library file browser and path display",
     "optgs_model": "model file browser and path display",
     "ppisp_controller_activation_step": "derived -1 schedule semantics",
@@ -177,7 +177,6 @@ def _run(
 
 
 BASIC_RUNS = (
-    _run("basic_views", "views_per_update"),
     _run("basic_optgs", "optgs_active_only", visibility_condition_id="dep_optgs"),
     _run("basic_optgs_knn", "optgs_knn_every", visibility_condition_id="dep_optgs_knn"),
     _run("basic_struct", "iterations", "max_cap"),
