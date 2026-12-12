@@ -291,7 +291,9 @@ namespace lfs::training {
         }
 
         BackgroundSH::DecodedRecord read_skybox_record_block(std::istream& file, const uint64_t file_size) {
-            constexpr uint64_t kMaxSkyboxBlockBytes = 4096;
+            // Version 1 SH3-only blocks are ~1 KiB; version 2/3 blocks with directional sky residual maps
+            // (up to 4096x2048 float32 Adam state + baked snapshot + parallax prior) can be up to ~400 MiB.
+            constexpr uint64_t kMaxSkyboxBlockBytes = 512ULL * 1024ULL * 1024ULL;
             uint64_t bytes = 0;
             lfs::core::serialization_detail::read_exact(file, &bytes, sizeof(bytes), "sky background length");
             const auto start = file.tellg();
@@ -320,6 +322,22 @@ namespace lfs::training {
             snapshot.revision = static_cast<std::uint64_t>(record.step) + 1;
             std::copy_n(src, 3 * k, snapshot.coeffs.begin());
             snapshot.up_axis = record.up_axis;
+            if (record.res_baked_cpu.is_valid() && record.res_width > 0 && record.res_height > 0 &&
+                record.res_baked_cpu.dtype() == lfs::core::DataType::Float32 &&
+                record.res_baked_cpu.device() == lfs::core::Device::CPU) {
+                const auto baked = record.res_baked_cpu.contiguous();
+                const size_t n = static_cast<size_t>(record.res_width) * static_cast<size_t>(record.res_height) * 3u;
+                if (baked.numel() == n) {
+                    snapshot.res_width = record.res_width;
+                    snapshot.res_height = record.res_height;
+                    snapshot.res_el_min = record.res_el_min;
+                    snapshot.res_e1 = record.res_e1;
+                    snapshot.res_e2 = record.res_e2;
+                    snapshot.res_u = record.res_u;
+                    const float* rp = baked.ptr<float>();
+                    snapshot.res_rgb.assign(rp, rp + n);
+                }
+            }
             return snapshot;
         }
     } // namespace
@@ -933,6 +951,7 @@ namespace lfs::training {
 
                 const auto cli_data_path =
                     loaded_params.dataset.data_path;
+                const bool colmap_from_scene = loaded_params.dataset.colmap_from_scene;
                 const auto cli_output_path =
                     loaded_params.dataset.output_path;
                 const auto cli_output_name =
@@ -961,8 +980,10 @@ namespace lfs::training {
                 loaded_params = lfs::core::parse_checkpoint_params_json(params_str, std::move(loaded_params));
                 saved_optimization = loaded_params.optimization;
 
-                if (!cli_data_path.empty())
+                if (!cli_data_path.empty()) {
                     loaded_params.dataset.data_path = cli_data_path;
+                    loaded_params.dataset.colmap_from_scene = colmap_from_scene;
+                }
                 if (!cli_output_path.empty())
                     loaded_params.dataset.output_path = cli_output_path;
                 if (!cli_output_name.empty())

@@ -1,5 +1,6 @@
 /* SPDX-FileCopyrightText: 2026 LichtFeld Studio Authors
  * SPDX-License-Identifier: GPL-3.0-or-later */
+#include "../src/io/formats/colmap.hpp"
 #include "../src/slam/colmap_export.hpp"
 #include "../src/slam/depth.hpp"
 #include "../src/slam/engine/map.hpp"
@@ -10,6 +11,7 @@
 #include "../src/slam/rig_depth_schedule.hpp"
 #include "../src/slam/sparse_point_buffer.hpp"
 #include "../src/slam/tracker.hpp"
+#include "licht_test_support.hpp"
 #include <Eigen/Geometry>
 #include <algorithm>
 #include <array>
@@ -32,6 +34,7 @@
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <slam/session.hpp>
+#include <sstream>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -931,6 +934,117 @@ TEST(MogeOrientation, RectangularQuarterTurnsAndDisplayRotationMatchShiftRecover
         EXPECT_NEAR(cal.shift, kTrueShift, 1e-4) << "display_rot=" << display_rot;
         EXPECT_LT(cal.projection_rmse, 1e-4) << "display_rot=" << display_rot;
     }
+}
+
+TEST(SlamColmapExport, TextExportUndistortsImagesAndMasksWithoutChangingOriginals) {
+    namespace fs = std::filesystem;
+    using namespace lfs;
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0)
+        GTEST_SKIP() << "CUDA device unavailable";
+
+    const test::licht::TemporaryDirectory temporary("lfs-slam-rectified-export");
+    const auto& root = temporary.path;
+    const auto original = root / "frame.png";
+    const auto second = root / "frame2.png";
+    const auto mask = root / "mask.png";
+    const auto proxy_mask = root / "proxy.png";
+    constexpr int width = 80;
+    constexpr int height = 60;
+    const std::vector<uint8_t> rgb(width * height * 3, 80);
+    std::vector<uint8_t> alpha(width * height, 255);
+    std::fill_n(alpha.begin(), width * 10, 0);
+    ASSERT_TRUE(core::save_png(original, rgb.data(), width, height, 3, 8, 1));
+    ASSERT_TRUE(core::save_png(second, rgb.data(), width, height, 3, 8, 1));
+    ASSERT_TRUE(core::save_png(mask, alpha.data(), width, height, 1, 8, 1));
+
+    std::vector<uint8_t> proxy_alpha((width / 2) * (height / 2), 255);
+    std::fill_n(proxy_alpha.begin(), (width / 2) * 5, 0);
+    ASSERT_TRUE(core::save_png(proxy_mask, proxy_alpha.data(), width / 2, height / 2, 1, 8, 1));
+
+    slam::Snapshot state;
+    state.image_width = width;
+    state.image_height = height;
+    state.fx = 72.0;
+    state.fy = 75.0;
+    state.cx = 43.2;
+    state.cy = 27.6;
+    state.radial_distortion = {0.06, -0.08, 0.0, 0.0};
+    state.tangential_distortion = {0.004, -0.003};
+    slam::CameraSample camera;
+    camera.id = 1;
+    camera.source_image_path = original;
+    camera.source_mask_path = mask;
+    camera.image_width = width;
+    camera.image_height = height;
+    camera.rotation = glm::dmat3(1.0);
+    auto second_camera = camera;
+    second_camera.id = 2;
+    second_camera.source_image_path = second;
+    second_camera.source_mask_path = proxy_mask;
+    second_camera.center = glm::dvec3(0.1, 0.0, 0.0);
+    state.cameras = {camera, second_camera};
+
+    const auto out = root / "out";
+    ASSERT_NO_THROW(slam::exportColmapDataset(state, out, 100, {}, nullptr, {.binary = false, .undistort = true}));
+    const auto sparse = out / "sparse" / "0";
+    EXPECT_FALSE(fs::exists(sparse / "cameras.bin"));
+    EXPECT_TRUE(fs::is_regular_file(sparse / "images.txt"));
+    EXPECT_TRUE(fs::is_regular_file(sparse / "points3D.txt"));
+    const auto binary = root / "binary";
+    ASSERT_NO_THROW(slam::exportColmapDataset(state, binary, 100, {}, nullptr, {.undistort = true}));
+    auto text_cameras = io::read_colmap_cameras_only(sparse);
+    auto binary_cameras = io::read_colmap_cameras_only(binary / "sparse" / "0");
+    ASSERT_TRUE(text_cameras);
+    ASSERT_TRUE(binary_cameras);
+    const auto& text_views = std::get<0>(*text_cameras);
+    const auto& binary_views = std::get<0>(*binary_cameras);
+    ASSERT_EQ(text_views.size(), 2u);
+    ASSERT_EQ(text_views.size(), binary_views.size());
+    for (size_t i = 0; i < text_views.size(); ++i) {
+        const auto& text = *text_views[i];
+        const auto& bin = *binary_views[i];
+        EXPECT_EQ(text.camera_model_type(), core::CameraModelType::PINHOLE);
+        EXPECT_EQ(text.camera_width(), bin.camera_width());
+        EXPECT_EQ(text.camera_height(), bin.camera_height());
+        EXPECT_FLOAT_EQ(text.focal_x(), bin.focal_x());
+        EXPECT_FLOAT_EQ(text.focal_y(), bin.focal_y());
+        EXPECT_FLOAT_EQ(text.center_x(), bin.center_x());
+        EXPECT_FLOAT_EQ(text.center_y(), bin.center_y());
+        EXPECT_EQ(text.world_view_transform().cpu().to_vector(), bin.world_view_transform().cpu().to_vector());
+    }
+
+    const auto rectified = out / "images" / "frame.png";
+    const auto rectified_mask = out / "masks" / "frame.png";
+    const auto [image_w, image_h, image_channels] = core::get_image_info(rectified);
+    const auto [mask_w, mask_h, mask_channels] = core::get_image_info(rectified_mask);
+    EXPECT_EQ(image_w, text_views.front()->camera_width());
+    EXPECT_EQ(image_h, text_views.front()->camera_height());
+    EXPECT_EQ(image_channels, 3);
+    EXPECT_EQ(mask_w, image_w);
+    EXPECT_EQ(mask_h, image_h);
+    EXPECT_EQ(mask_channels, 1);
+    EXPECT_FALSE(fs::equivalent(original, rectified));
+    EXPECT_FALSE(fs::equivalent(mask, rectified_mask));
+    const auto rectified_proxy = out / "masks" / "frame2.png";
+    EXPECT_EQ(core::get_image_info(rectified_proxy), core::get_image_info(rectified_mask));
+    {
+        std::ifstream native_out(rectified_mask, std::ios::binary);
+        std::ifstream proxy_out(rectified_proxy, std::ios::binary);
+        ASSERT_TRUE(native_out && proxy_out);
+        EXPECT_TRUE(std::equal(std::istreambuf_iterator<char>(native_out), std::istreambuf_iterator<char>(),
+                               std::istreambuf_iterator<char>(proxy_out), std::istreambuf_iterator<char>()));
+    }
+    EXPECT_FALSE(fs::equivalent(proxy_mask, rectified_proxy));
+    EXPECT_EQ(core::get_image_info(proxy_mask), std::make_tuple(width / 2, height / 2, 1));
+
+    state.cameras.front().colmap_model_id = 7; // FOV
+    state.cameras.front().colmap_width = width;
+    state.cameras.front().colmap_height = height;
+    state.cameras.front().colmap_params = {72.0, 75.0, 43.2, 27.6, 0.1};
+    const auto rejected = root / "rejected";
+    EXPECT_THROW(slam::exportColmapDataset(state, rejected, 100, {}, nullptr, {.undistort = true}), std::runtime_error);
+    EXPECT_FALSE(fs::exists(rejected));
 }
 
 TEST(SlamColmapExport, DisplayRotationExportsUprightImagesPosesAndExactReprojection) {
@@ -2806,6 +2920,165 @@ TEST(SlamQualityPolish, PostHocTrajectorySelectionMatchesLsfmDefaultAndCustomTar
 
     const auto handoff = buildLoadedSceneFromSnapshot(snap, root / "handoff_35", {}, opts);
     EXPECT_EQ(handoff.camera_count, 35u);
+}
+
+TEST(SlamQualityPolish, ProposeDatasetKeyframesPreservesDarkCorridorAcrossLightingTransitions) {
+    using namespace lfs::slam;
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "lfs_test_propose_corridor";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(dir, e);
+        }
+    } cleanup{root};
+
+    Snapshot snap;
+    snap.lens_count = 2;
+    snap.image_width = 64;
+    snap.image_height = 64;
+
+    // 200 dual-lens rig pairs along a 70m walk (0.35m step):
+    // - Pairs 0..59:   dark shaded corridor (sharpness ~8.0), with single blur dips at 15 and 40 (2.8)
+    // - Pairs 60..149: bright sunlit courtyard (sharpness ~24.0), with single blur dips at 90 and 120 (8.0)
+    // - Pairs 150..199: return dark shaded corridor (sharpness ~7.5), with single blur dip at 175 (2.8)
+    constexpr size_t kPairs = 200;
+    const auto dummy_rgb = lfs::core::Tensor::full({64, 64, 3}, 128, lfs::core::Device::CPU, lfs::core::DataType::UInt8);
+    const auto img_path = root / "dummy.jpg";
+    lfs::core::save_image_u8(img_path, dummy_rgb, 90);
+    const std::unordered_set<size_t> blur_pairs{15, 40, 90, 120, 175};
+    for (size_t p = 0; p < kPairs; ++p) {
+        float sharp = (p < 60) ? 8.0f : (p < 150 ? 24.0f : 7.5f);
+        if (blur_pairs.contains(p))
+            sharp = (p < 60 || p >= 150) ? 2.8f : 8.0f;
+        for (unsigned lens = 0; lens < 2; ++lens) {
+            CameraSample c;
+            c.id = static_cast<uint32_t>(p * 2 + lens + 1);
+            c.pair_index = p;
+            c.lens_index = lens;
+            c.timestamp = double(p) * 0.5;
+            c.rotation = glm::dmat3(1.0);
+            c.center = glm::dvec3(double(p) * 0.35, 0.0, 0.0);
+            c.image_path = img_path;
+            c.image_width = 64;
+            c.image_height = 64;
+            c.image_rgb = dummy_rgb;
+            c.colmap_model_id = 5;
+            c.colmap_width = 64;
+            c.colmap_height = 64;
+            c.colmap_params = {30.0, 30.0, 32.0, 32.0, 0.0, 0.0, 0.0, 0.0};
+            c.sharpness = sharp;
+            snap.cameras.push_back(std::move(c));
+        }
+    }
+
+    DatasetFrameSelectionOptions opts;
+    opts.enabled = true;
+    opts.sharp_only = true;
+    opts.min_sharpness_ratio = 0.80f;
+    opts.spatial_select = true;
+    opts.max_overlap_pct = 70.0f;
+
+    const auto prop = proposeDatasetKeyframes(snap, opts);
+    EXPECT_EQ(prop.total_keyframes, kPairs);
+    EXPECT_EQ(prop.blurry_rejected, blur_pairs.size());
+
+    std::vector<size_t> kept_pairs;
+    for (const uint32_t id : prop.selected_camera_ids) {
+        if ((id - 1) % 2 == 0)
+            kept_pairs.push_back((id - 1) / 2);
+    }
+    std::sort(kept_pairs.begin(), kept_pairs.end());
+    ASSERT_GE(kept_pairs.size(), 150u);
+
+    // Every single blur dip must be rejected while both dark corridor sections remain well covered.
+    const std::unordered_set<size_t> kept_set(kept_pairs.begin(), kept_pairs.end());
+    for (const size_t bp : blur_pairs)
+        EXPECT_FALSE(kept_set.contains(bp)) << "Blurry pair " << bp << " should have been rejected";
+
+    size_t corridor1_kept = 0, corridor2_kept = 0;
+    for (const size_t p : kept_pairs) {
+        if (p < 60)
+            ++corridor1_kept;
+        else if (p >= 150)
+            ++corridor2_kept;
+    }
+    EXPECT_GE(corridor1_kept, 50u);
+    EXPECT_GE(corridor2_kept, 42u);
+
+    // No multi-meter trajectory gap anywhere along the walk (including start/end).
+    EXPECT_LE(kept_pairs.front(), 3u);
+    EXPECT_GE(kept_pairs.back(), kPairs - 4u);
+    for (size_t i = 1; i < kept_pairs.size(); ++i) {
+        const double gap_m = double(kept_pairs[i] - kept_pairs[i - 1]) * 0.35;
+        EXPECT_LE(gap_m, 1.5) << "Spatial gap between pairs " << kept_pairs[i - 1] << " and " << kept_pairs[i];
+    }
+}
+
+TEST(SlamQualityPolish, ProposeDatasetKeyframesBridgesExtendedBlurGapsToPreserveTrajectoryCoverage) {
+    using namespace lfs::slam;
+    namespace fs = std::filesystem;
+    const auto root = fs::temp_directory_path() / "lfs_test_propose_gap_bridge";
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    fs::create_directories(root);
+    struct Cleanup {
+        fs::path dir;
+        ~Cleanup() {
+            std::error_code e;
+            fs::remove_all(dir, e);
+        }
+    } cleanup{root};
+
+    Snapshot snap;
+    snap.lens_count = 1;
+    snap.image_width = 64;
+    snap.image_height = 64;
+
+    // 80 frames along a 28m walk (0.35m step); frames 20..55 suffer an extended soft stretch
+    // (sharpness oscillates between 2.0 and 5.0 against 20.0 outdoors) AND slider is high (1.15).
+    constexpr size_t kFrames = 80;
+    const auto dummy_rgb = lfs::core::Tensor::full({64, 64, 3}, 128, lfs::core::Device::CPU, lfs::core::DataType::UInt8);
+    const auto img_path = root / "dummy.jpg";
+    lfs::core::save_image_u8(img_path, dummy_rgb, 90);
+    for (size_t i = 0; i < kFrames; ++i) {
+        CameraSample c;
+        c.id = static_cast<uint32_t>(i + 1);
+        c.timestamp = double(i) * 0.5;
+        c.rotation = glm::dmat3(1.0);
+        c.center = glm::dvec3(double(i) * 0.35, 0.0, 0.0);
+        c.image_path = img_path;
+        c.image_width = 64;
+        c.image_height = 64;
+        c.image_rgb = dummy_rgb;
+        c.sharpness = (i >= 20 && i <= 55) ? (2.0f + float(i % 4)) : 20.0f;
+        snap.cameras.push_back(std::move(c));
+    }
+
+    DatasetFrameSelectionOptions opts;
+    opts.enabled = true;
+    opts.sharp_only = true;
+    opts.min_sharpness_ratio = 1.15f; // Rejects almost everything in Step 1!
+    opts.spatial_select = false;
+
+    const auto prop = proposeDatasetKeyframes(snap, opts);
+    ASSERT_GE(prop.selected_camera_ids.size(), 10u);
+    std::vector<size_t> kept;
+    for (const uint32_t id : prop.selected_camera_ids)
+        kept.push_back(id - 1);
+    std::sort(kept.begin(), kept.end());
+
+    // Coverage guard must bridge the entire 28m walk including start, middle, and end.
+    EXPECT_LE(double(kept.front()) * 0.35, 2.5);
+    EXPECT_LE(double(kFrames - 1 - kept.back()) * 0.35, 2.5);
+    for (size_t i = 1; i < kept.size(); ++i) {
+        const double gap_m = double(kept[i] - kept[i - 1]) * 0.35;
+        EXPECT_LE(gap_m, 3.0) << "Uncovered gap between frames " << kept[i - 1] << " and " << kept[i];
+    }
 }
 
 TEST(SlamQualityPolish, AutoDynamicMaskDisabledByDefault) {

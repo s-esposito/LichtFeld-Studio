@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import errno
 import importlib
 import json
 import sys
+from concurrent.futures import CancelledError
 from pathlib import Path
 from threading import Event
 from types import ModuleType, SimpleNamespace
@@ -23,6 +25,7 @@ def capture_modules():
     package = ModuleType("_capture_mv_test")
     package.__path__ = [str(ROOT / "src" / "python" / "lfs_plugins")]
     fake_lf = SimpleNamespace(
+        has_scene=lambda: False,
         ui=SimpleNamespace(
             Panel=object,
             PanelSpace=SimpleNamespace(VIEWPORT_OVERLAY=0),
@@ -51,7 +54,326 @@ def capture_modules():
             hud=hud_mod,
             rail=rail_mod,
             timeline=tl_mod,
+            legacy=importlib.import_module(f"{package.__name__}.slam_panel"),
         )
+
+
+def test_capture_source_prompts_before_preparation_in_an_occupied_project(capture_modules, monkeypatch):
+    lf = capture_modules.lf
+    monkeypatch.setattr(lf, "has_scene", lambda: True)
+    dialog = Mock()
+    monkeypatch.setattr(lf.ui, "confirm_dialog", dialog, raising=False)
+    ctrl = capture_modules.controller.CaptureController()
+    ctrl._open_source = Mock()
+    project_switch = Mock()
+    package = capture_modules.controller.__package__.rsplit(".", 1)[0]
+    monkeypatch.setitem(sys.modules, f"{package}.file_menu",
+                        SimpleNamespace(new_project_with_confirmation=project_switch))
+
+    ctrl.open("source.insv", auto_start=True)
+
+    ctrl._open_source.assert_not_called()
+    _, message, buttons, confirm = dialog.call_args.args
+    assert message == "capture.capture_requires_new_project"
+    assert buttons == ["menu.file.new_project", "common.cancel"]
+    confirm("common.cancel")
+    project_switch.assert_not_called()
+    confirm("menu.file.new_project")
+    project_switch.assert_called_once()
+    ctrl._open_source.assert_not_called()
+
+    monkeypatch.setattr(lf, "has_scene", lambda: False)
+    ctrl.open("source.insv", auto_start=True)
+    ctrl._open_source.assert_called_once()
+
+
+def test_extract_video_frames_can_prepare_an_occupied_project(capture_modules, monkeypatch):
+    lf = capture_modules.lf
+    monkeypatch.setattr(lf, "has_scene", lambda: True)
+    dialog = Mock()
+    monkeypatch.setattr(lf.ui, "confirm_dialog", dialog, raising=False)
+    ctrl = capture_modules.controller.CaptureController()
+    ctrl._open_source = Mock()
+
+    ctrl.open("source.mp4", initial_stage=2)
+
+    dialog.assert_not_called()
+    ctrl._open_source.assert_called_once()
+
+
+def test_capture_device_preview_does_not_touch_occupied_scene(capture_modules, monkeypatch):
+    lf = capture_modules.lf
+    scene = SimpleNamespace(add_point_cloud=Mock(), remove_node=Mock())
+    monkeypatch.setattr(lf, "has_scene", lambda: True)
+    monkeypatch.setattr(lf, "get_scene", lambda: scene, raising=False)
+    monkeypatch.setattr(lf, "get_render_settings", Mock(), raising=False)
+    ctrl = capture_modules.controller.CaptureController()
+    ctrl.source = SimpleNamespace(has_preview_point_cloud=True, load_preview_point_cloud=Mock())
+    ctrl._start_preview_analysis = Mock()
+    ctrl.frame_bounds = Mock()
+    ctrl._start_background_analysis()
+    ctrl._show_device_preview(object(), object(), ((0, 0, 0), (1, 1, 1)))
+
+    assert "cloud" not in ctrl._jobs
+    ctrl.source.load_preview_point_cloud.assert_not_called()
+    ctrl._start_preview_analysis.assert_called_once()
+    scene.add_point_cloud.assert_not_called()
+    scene.remove_node.assert_not_called()
+    lf.get_render_settings.assert_not_called()
+    ctrl.frame_bounds.assert_not_called()
+
+
+@pytest.fixture
+def legacy_tracking(capture_modules, monkeypatch):
+    lf = capture_modules.lf
+    native_session = SimpleNamespace(snapshot=lambda *_: None, start=Mock())
+    publisher = SimpleNamespace(name="", publish=lambda *_: False, render_cache_stats=lambda: {})
+    monkeypatch.setattr(lf, "slam", SimpleNamespace(
+        Session=lambda: native_session, ScenePublisher=lambda: publisher,
+        RecordingPlayback=Mock, MOGE_PRODUCTION_TOKENS=1500,
+    ), raising=False)
+    panel = capture_modules.legacy.SlamPanel()
+    panel._video = "source.mp4"
+    panel._metadata = {"tracking_calibration_ready": True}
+    panel._update_viewport = lambda *_: False
+    panel._handle = SimpleNamespace(dirty_all=Mock())
+    return panel, native_session
+
+
+def test_legacy_tracking_rechecks_project_before_start_and_refreshes_when_closed(
+    capture_modules, legacy_tracking, monkeypatch,
+):
+    panel, session = legacy_tracking
+    lf = capture_modules.lf
+    monkeypatch.setattr(lf, "has_scene", lambda: True)
+    capture_modules.legacy.start_tracking()
+    session.start.assert_not_called()
+    assert panel._tracking_unavailable_reason() == "capture.err_slam_project_open"
+    panel.on_update(None)
+    panel._handle.dirty_all.reset_mock()
+
+    monkeypatch.setattr(lf, "has_scene", lambda: False)
+    assert panel.on_update(None)
+    panel._handle.dirty_all.assert_called_once()
+    assert panel._tracking_unavailable_reason() == ""
+    assert not panel.on_update(None)
+
+
+def test_legacy_tracking_restarts_only_with_its_own_subtree(
+    capture_modules, legacy_tracking, monkeypatch,
+):
+    panel, session = legacy_tracking
+    lf = capture_modules.lf
+    root = SimpleNamespace(id=1, uuid="owned", parent_id=-1, children=[2])
+    camera_group = SimpleNamespace(id=2, children=[3])
+    camera = SimpleNamespace(id=3, children=[])
+    nodes = [root, camera_group, camera]
+    scene = SimpleNamespace(
+        get_node=lambda name: root if name == "Camera Tracking" else None,
+        get_nodes=lambda: nodes,
+        has_training_data=lambda: True,
+    )
+    monkeypatch.setattr(lf, "has_scene", lambda: True)
+    monkeypatch.setattr(lf, "get_scene", lambda: scene, raising=False)
+    panel._published_root = ("Camera Tracking", "owned")
+
+    nodes.append(SimpleNamespace(id=4, children=[]))
+    capture_modules.legacy.start_tracking()
+    session.start.assert_not_called()
+    nodes.pop()
+    root.uuid = "replacement"
+    capture_modules.legacy.start_tracking()
+    session.start.assert_not_called()
+    root.uuid = "owned"
+    monkeypatch.setattr(lf, "project_has_path", lambda: True, raising=False)
+    capture_modules.legacy.start_tracking()
+    session.start.assert_not_called()
+    monkeypatch.setattr(lf, "project_has_path", lambda: False)
+
+    capture_modules.legacy.start_tracking()
+
+    session.start.assert_called_once()
+    assert panel._state["running"]
+
+
+def test_dataset_export_keeps_existing_folder_and_stays_in_capture(capture_modules, monkeypatch, tmp_path):
+    module = capture_modules.controller
+    studio = module.CaptureController()
+    studio.slam_phase = "done"
+    studio.handoff_phase = "ready"
+    studio.capture_path = str(tmp_path / "source.mp4")
+    studio.dataset_export_format = "txt"
+    studio.dataset_export_undistort = True
+    selection = {"sharp_only": True}
+    monkeypatch.setattr(studio, "frame_selection_dict", lambda: selection)
+    monkeypatch.setattr(module.lf.ui, "open_folder_dialog", lambda: str(tmp_path), raising=False)
+    monkeypatch.setattr(module.lf, "load_file", Mock(), raising=False)
+
+    existing = tmp_path / "source_capture_dataset"
+    existing.mkdir()
+    sentinel = existing / "keep.txt"
+    sentinel.write_text("unchanged", encoding="utf-8")
+    exported = existing.with_name(existing.name + "_2")
+    def write_dataset(path, *_args, **_kwargs):
+        (Path(path) / "sparse").mkdir()
+
+    export = Mock(side_effect=write_dataset)
+    studio.session = SimpleNamespace(export_colmap=export)
+    try:
+        studio.export_dataset()
+        assert studio.handoff_phase == "exporting"
+        assert studio.source_change_blocked()
+        studio.export_future.result(timeout=5)
+        studio._poll_handoff()
+    finally:
+        studio.pool.shutdown(wait=True)
+
+    assert export.call_count == 1
+    staging, point_budget, passed_selection = export.call_args.args
+    assert Path(staging).parent == tmp_path
+    assert not Path(staging).exists()
+    assert point_budget == 4_000_000 and passed_selection == selection
+    assert export.call_args.kwargs == {"binary": False, "undistort": True}
+    assert (exported / "sparse").is_dir()
+    assert studio.handoff_phase == "ready"
+    assert studio.exported_dataset_dir == str(exported)
+    assert sentinel.read_text(encoding="utf-8") == "unchanged"
+    assert not module.lf.load_file.called
+
+
+def test_colmap_export_failure_does_not_publish_a_partial_dataset(capture_modules, tmp_path):
+    module = capture_modules.controller
+    target = tmp_path / "capture"
+
+    def broken_export(path, *_args, **_kwargs):
+        (Path(path) / "images").mkdir()
+        raise RuntimeError("decoder failed")
+
+    session = SimpleNamespace(export_colmap=broken_export)
+    with pytest.raises(RuntimeError, match="decoder failed"):
+        module.CaptureController._export_colmap_dataset(session, target, None, binary=True, undistort=False)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_colmap_export_falls_back_only_when_the_default_parent_is_unwritable(
+    capture_modules, monkeypatch, tmp_path,
+):
+    handoff = sys.modules[capture_modules.controller.__package__ + ".handoff"]
+
+    requested = tmp_path / "read-only" / "dataset"
+    work_root = tmp_path / "work"
+    temporary_directory = handoff.TemporaryDirectory
+    staging_error = PermissionError(errno.EACCES, "read-only source")
+
+    def open_staging(*args, **kwargs):
+        if kwargs["dir"] == requested.parent:
+            raise staging_error
+        return temporary_directory(*args, **kwargs)
+
+    monkeypatch.setattr(handoff, "TemporaryDirectory", open_staging)
+    monkeypatch.setattr(handoff, "_work_root", lambda: str(work_root))
+
+    def export(path, *_args, **_kwargs):
+        (Path(path) / "sparse").mkdir()
+
+    session = SimpleNamespace(export_colmap=Mock(side_effect=export))
+    publish = capture_modules.controller.CaptureController._export_colmap_dataset
+    with pytest.raises(PermissionError, match="read-only source"):
+        publish(session, requested, None, binary=True, undistort=False, exact_path=True)
+    session.export_colmap.assert_not_called()
+
+    actual = publish(session, requested, None, binary=True, undistort=False, allow_work_root=True)
+    assert Path(actual) == work_root / "exports" / "dataset"
+    assert (Path(actual) / "sparse").is_dir()
+
+    staging_error = OSError(errno.ENAMETOOLONG, "path too long")
+    session.export_colmap.reset_mock()
+    with pytest.raises(OSError, match="path too long"):
+        publish(session, requested, None, binary=True, undistort=False, allow_work_root=True)
+    session.export_colmap.assert_not_called()
+
+
+def test_explicit_colmap_export_rejects_an_existing_destination(capture_modules, tmp_path):
+    target = tmp_path / "dataset"
+    target.mkdir()
+    original = target / "keep.txt"
+    original.write_text("unchanged", encoding="utf-8")
+    session = SimpleNamespace(export_colmap=Mock())
+    publish = capture_modules.controller.CaptureController._export_colmap_dataset
+    with pytest.raises(FileExistsError):
+        publish(session, target, None, binary=True, undistort=False, exact_path=True)
+    session.export_colmap.assert_not_called()
+    assert original.read_text(encoding="utf-8") == "unchanged"
+    assert list(tmp_path.iterdir()) == [target]
+
+
+def test_reset_prevents_publication_of_a_pending_export(capture_modules, monkeypatch, tmp_path):
+    module = capture_modules.controller
+    studio = module.CaptureController()
+    studio.slam_phase = "done"
+    studio.handoff_phase = "ready"
+    studio.capture_path = str(tmp_path / "source.mp4")
+    monkeypatch.setattr(studio, "frame_selection_dict", lambda: None)
+    monkeypatch.setattr(module.lf.ui, "open_folder_dialog", lambda: str(tmp_path), raising=False)
+    started, release = Event(), Event()
+
+    def write_dataset(path, *_args, **_kwargs):
+        (Path(path) / "sparse").mkdir()
+        started.set()
+        assert release.wait(timeout=5)
+
+    studio.session = SimpleNamespace(export_colmap=write_dataset)
+    try:
+        studio.export_dataset()
+        future = studio.export_future
+        assert started.wait(timeout=5)
+        studio.reset()
+        release.set()
+        with pytest.raises(CancelledError):
+            future.result(timeout=5)
+    finally:
+        release.set()
+        studio.pool.shutdown(wait=True)
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_training_disk_fallback_does_not_replace_an_export(capture_modules, monkeypatch, tmp_path):
+    module = capture_modules.controller
+    studio = module.CaptureController()
+    studio.slam_phase = "done"
+    studio.handoff_phase = "ready"
+    studio.capture_path = str(tmp_path / "source.mp4")
+    monkeypatch.delenv("LFS_CAPTURE_EXPORT_DIR", raising=False)
+    monkeypatch.setattr(studio, "_configure_training_params_for_handoff", Mock())
+    monkeypatch.setattr(studio, "_sync_timeline_dock", Mock())
+    monkeypatch.setattr(module.lf, "load_file", Mock(), raising=False)
+
+    existing = tmp_path / "source_capture_dataset"
+    existing.mkdir()
+    sentinel = existing / "keep.txt"
+    sentinel.write_text("unchanged", encoding="utf-8")
+    studio.exported_dataset_dir = str(existing)
+
+    def write_dataset(path, *_args, **_kwargs):
+        (Path(path) / "sparse").mkdir()
+
+    studio.session = SimpleNamespace(
+        handoff_to_scene=Mock(side_effect=RuntimeError("handoff failed")),
+        export_colmap=write_dataset,
+    )
+    try:
+        studio.train()
+        studio.export_future.result(timeout=5)
+        studio._poll_handoff()
+    finally:
+        studio.pool.shutdown(wait=True)
+
+    assert studio.handoff_phase == "loading"
+    assert studio.exported_dataset_dir == ""
+    assert Path(studio.dataset_dir) == existing.with_name(existing.name + "_2")
+    assert module.lf.load_file.call_args.args == (studio.dataset_dir,)
+    assert sentinel.read_text(encoding="utf-8") == "unchanged"
 
 
 def test_capture_empty_timeline_cannot_start_transport(capture_modules, monkeypatch):
@@ -811,7 +1133,83 @@ def test_point_size_and_capture_locale_keys_present_in_all_locales():
         )
 
 
-def test_capture_start_slam_passes_bulk_publish_interval_fallback(capture_modules):
+@pytest.mark.parametrize("training, project, training_data, nodes", [
+    (True, False, False, ()),
+    (False, True, False, ()),
+    (False, False, False, ("Imported dataset",)),
+    (False, False, False, ("Capture preview", "Trained splat")),
+    (False, False, True, ("Capture preview",)),
+])
+def test_capture_blocks_start_in_an_occupied_project(capture_modules, training, project, training_data, nodes):
+    lf = capture_modules.lf
+    lf.is_training_active = lambda: training
+    lf.project_has_path = lambda: project
+    lf.has_scene = lambda: bool(nodes)
+    lf.get_scene = lambda: SimpleNamespace(
+        has_training_data=lambda: training_data,
+        get_nodes=lambda: [SimpleNamespace(name=name) for name in nodes],
+    )
+    lf.slam = SimpleNamespace(Session=Mock(), ScenePublisher=Mock())
+    ctrl = capture_modules.controller.CaptureController()
+    ctrl.source = object()
+    ctrl.preview_cloud = "Capture preview" in nodes
+    ctrl._stop_timeline_transport = Mock()
+
+    ctrl.start_slam()
+
+    assert ctrl.error == "capture.err_slam_prepared_project_open"
+    assert ctrl.session is None
+    ctrl._stop_timeline_transport.assert_not_called()
+    lf.slam.Session.assert_not_called()
+    lf.slam.ScenePublisher.assert_not_called()
+
+
+@pytest.mark.parametrize("phase, editable", [
+    ("ready", True), ("stopped", True), ("error", True),
+    ("starting", False), ("running", False), ("finishing", False), ("done", False),
+])
+def test_capture_source_removal_is_available_after_slam_stops(capture_modules, phase, editable):
+    ctrl = capture_modules.controller.CaptureController()
+    ctrl.source = object()
+    ctrl.source_kind = "video"
+    ctrl.slam_phase = phase
+    ctrl.video_paths = ["first.mp4", "second.mp4"]
+    ctrl.open = Mock()
+
+    assert ctrl.can_remove_video(0) is editable
+    ctrl.remove_video(0)
+    if editable:
+        ctrl.open.assert_called_once_with("second.mp4", calibration_path="",
+                                         mask_paths=[], video_paths_only=True)
+    else:
+        ctrl.open.assert_not_called()
+
+
+@pytest.mark.parametrize("exclude_all", [False, True])
+def test_capture_does_not_start_slam_without_kept_frames_after_skipping_first_clip(
+    capture_modules, exclude_all,
+):
+    ctrl = capture_modules.controller.CaptureController()
+    ctrl.source = object()
+    ctrl.video_paths = ["first.mp4", "second.mp4"]
+    ctrl.clips = [{"start_frame": i * 2, "frame_count": 2} for i in range(2)]
+    ctrl.frame_times = [0.0, 0.5, 1.0, 1.5]
+    ctrl._excluded_clips = {0, 1} if exclude_all else {0}
+    ctrl.capture_range.is_time_kept = lambda _: False
+    ctrl._stop_timeline_transport = Mock()
+    capture_modules.lf.slam = SimpleNamespace(Session=Mock())
+
+    ctrl.start_slam()
+
+    assert ctrl.error == "capture.err_slam_empty_range"
+    assert ctrl.slam_phase == "ready"
+    ctrl._stop_timeline_transport.assert_not_called()
+    capture_modules.lf.slam.Session.assert_not_called()
+
+
+@pytest.mark.parametrize("excluded", [(), (1,), (0, 1)])
+@pytest.mark.parametrize("preview_only", [False, True])
+def test_capture_start_slam_passes_bulk_publish_interval_fallback(capture_modules, excluded, preview_only):
     ctrl_mod = capture_modules.controller
     fake_lf = capture_modules.lf
 
@@ -845,12 +1243,34 @@ def test_capture_start_slam_passes_bulk_publish_interval_fallback(capture_module
     ctrl.resolved_slam_path = "/tmp/sample.insv"
     ctrl.source = object()
     ctrl.build_mask_spec = lambda: None
+    if preview_only:
+        preview = SimpleNamespace(name="Capture preview")
+        scene = SimpleNamespace(
+            has_training_data=lambda: False,
+            get_nodes=lambda: [preview],
+            get_node=lambda name: preview if name == preview.name else None,
+            remove_node=Mock(),
+        )
+        fake_lf.has_scene = lambda: True
+        fake_lf.get_scene = lambda: scene
+        ctrl.preview_cloud = True
+    ctrl.video_paths = ["/tmp/sample.insv", "/tmp/second.insv", "/tmp/third.insv"]
+    ctrl.clips = [{"start_frame": i * 2, "frame_count": 2} for i in range(3)]
+    ctrl.frame_times = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5]
+    ctrl._excluded_clips = set(excluded)
+    ctrl.capture_range.is_time_kept = lambda timestamp: timestamp != 2.0
     ctrl.start_slam()
+    if preview_only:
+        scene.remove_node.assert_called_once_with("Capture preview")
 
     assert len(started_calls) == 1
     target, kwargs = started_calls[0]
     assert target == "/tmp/sample.insv"
     assert kwargs["bulk_publish_interval"] == pytest.approx(2.0)
+    assert kwargs["videos"] == ctrl.video_paths
+    assert kwargs["capture_range"] is ctrl.capture_range
+    assert kwargs.get("auto_order_clips", True) is (not excluded)
+    assert kwargs.get("start_time", 0.0) == (2.5 if 0 in excluded else 0.0)
 
 
 def test_capture_mixed_drop_forwards_calibration_and_masks(capture_modules, tmp_path):
@@ -1006,6 +1426,42 @@ def test_capture_video_drop_and_recents_append_to_active_source(capture_modules,
     assert args[-2:] == (True, None)
 
 
+@pytest.mark.parametrize("from_recents", [False, True])
+def test_capture_can_add_videos_to_extraction_in_occupied_project(capture_modules, monkeypatch, from_recents):
+    from concurrent.futures import Future
+
+    lf = capture_modules.lf
+    monkeypatch.setattr(lf, "has_scene", lambda: True)
+    ctrl = capture_modules.controller.CaptureController()
+    ctrl.source = active = object()
+    ctrl.source_kind = "video"
+    ctrl.stage = 2
+    ctrl.video_paths = [str(Path("first.mp4").resolve())]
+    ctrl.mask_presets = ctrl._default_mask_presets(ctrl.is_fisheye)
+    ctrl._open_source = Mock()
+    capture = importlib.import_module(capture_modules.controller.__package__)
+    if from_recents:
+        classify = Mock()
+        monkeypatch.setattr(lf, "slam", SimpleNamespace(classify_capture_drop=classify), raising=False)
+        monkeypatch.setattr(capture_modules.controller, "get", lambda: ctrl)
+        probe = Future()
+        ctrl.pool = Mock()
+        ctrl.pool.submit.return_value = probe
+        capture_modules.rail.CaptureRailPanel()._open_recent("second.mp4")
+        ctrl.pool.submit.assert_called_once_with(classify, ["second.mp4"])
+        probe.set_result(dict(videos=["second.mp4"], mcap=[], image_sequences=[], calibration="",
+                              masks=[], is_clean_slam_drop=True))
+        assert ctrl._poll_jobs()
+    else:
+        monkeypatch.setattr(capture, "pick_capture_paths", lambda: ["second.mp4"])
+        ctrl.add_videos()
+
+    ctrl._open_source.assert_called_once()
+    assert ctrl._open_source.call_args.args[0] == tuple(str(Path(p).resolve()) for p in ("first.mp4", "second.mp4"))
+    assert ctrl.source is active
+    assert not ctrl.error
+
+
 def test_capture_mixed_append_drop_reuses_classification(capture_modules, monkeypatch, tmp_path):
     ctrl = capture_modules.controller.CaptureController()
     ctrl.source = active = object()
@@ -1097,29 +1553,18 @@ def test_capture_reset_starts_analysis_for_replacement_before_stale_job_finishes
     assert ctrl._preview_analysis is None
 
 
-def test_capture_replacement_blocks_export_and_edits(capture_modules, monkeypatch):
+def test_capture_replacement_blocks_edits_and_omits_range_frame_export(capture_modules):
     ctrl = capture_modules.controller.CaptureController()
     ctrl.source = Mock()
     ctrl.capture_range = Mock()
     ctrl.loading = True
     ctrl.set_in(1.0)
     ctrl.clear_sam()
-    ctrl.export_frames("output")
 
     ctrl.capture_range.set_in.assert_not_called()
-    ctrl.source.export_frames.assert_not_called()
-    assert ctrl.export_frames_future is None
-
-    ctrl.loading = False
-    ctrl.pool = Mock()
-
-    def choose_folder():
-        ctrl.source = Mock()
-        return "output"
-
-    monkeypatch.setattr(capture_modules.lf.ui, "open_folder_dialog", choose_folder, raising=False)
-    ctrl.export_frames()
-    ctrl.pool.submit.assert_not_called()
+    assert not hasattr(ctrl, "export_frames")
+    rail_rml = (ROOT / "src/visualizer/gui/rmlui/resources/capture_rail.rml").read_text(encoding="utf-8")
+    assert "export_frames" not in rail_rml
 
 
 def test_capture_discard_confirmation_is_bound_to_source(capture_modules, monkeypatch):
@@ -1203,9 +1648,9 @@ def test_capture_train_prefers_zero_copy_in_memory_handoff_and_falls_back_on_exp
             handoff_calls.append(True)
             return {"cameras": 12, "points": 5000, "masks": 4, "staging_root": str(tmp_path), "in_memory": True}
 
-        def export_colmap(self, out_dir):
+        def export_colmap(self, out_dir, *_args, **_kwargs):
             export_calls.append(out_dir)
-            return out_dir
+            (Path(out_dir) / "sparse").mkdir()
 
     fake_params = SimpleNamespace(
         has_params=lambda: True,
@@ -1243,13 +1688,18 @@ def test_capture_train_prefers_zero_copy_in_memory_handoff_and_falls_back_on_exp
 
     # 2. Explicit output_dir still triggers disk COLMAP export cleanly.
     ctrl.handoff_phase = "ready"
-    submitted = []
-    ctrl.pool = SimpleNamespace(submit=lambda fn, *args: (submitted.append((fn, args)), SimpleNamespace(add_done_callback=lambda _cb: None))[1])
     explicit_dir = tmp_path / "explicit_colmap_out"
-    ctrl.train(output_dir=str(explicit_dir))
-    assert ctrl.handoff_phase == "exporting"
-    assert len(submitted) == 1
-    assert submitted[0][1][0] == str(explicit_dir)
+    try:
+        ctrl.train(output_dir=str(explicit_dir))
+        assert ctrl.handoff_phase == "exporting"
+        ctrl.export_future.result(timeout=5)
+        ctrl._poll_handoff()
+    finally:
+        ctrl.pool.shutdown(wait=True)
+
+    assert len(handoff_calls) == 1 and len(export_calls) == 1
+    assert (explicit_dir / "sparse").is_dir()
+    assert load_file_calls[0][0] == (str(explicit_dir),)
 
 
 def test_capture_clip_drag_previews_order_and_restores_it_on_cancel(capture_modules, monkeypatch):

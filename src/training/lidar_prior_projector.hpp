@@ -163,6 +163,10 @@ namespace lfs::training {
         // - When `max_flatness_ratio` is in (0, 1), planar surfels are flattened to `max_flatness_ratio`
         //   while non-planar regions (foliage, carvings) keep a relaxed ratio so 3D detail stays crisp.
         // - Pass `readback_count = false` on hot periodic training calls for zero-sync GPU execution.
+        // - When `floater_only_mode` is true (Phase 2 MRNF release), camera-corridor bubbles,
+        //   transient sky ghosts, and front-of-wall puffs are still hard-killed while unmeasured
+        //   surfaces (water, glass, overhangs) and planar positions/scales/flatness are released
+        //   to full 3D MRNF freedom.
         size_t enforce_support_shell(core::Tensor& means,
                                      core::Tensor& raw_opacities,
                                      core::Tensor& scaling_raw,
@@ -175,7 +179,8 @@ namespace lfs::training {
                                      bool readback_count = false,
                                      const ShellAdamState& adam_state = {},
                                      float max_flatness_ratio = 0.0f,
-                                     std::array<float, 3> up_axis = {0.0f, 0.0f, 0.0f});
+                                     std::array<float, 3> up_axis = {0.0f, 0.0f, 0.0f},
+                                     bool floater_only_mode = false);
 
         // Registers verified 3D visual-only Zone-B support points (from SLAM visual landmarks)
         // into the separate 0.25m visual support hash.
@@ -192,6 +197,21 @@ namespace lfs::training {
                                               const core::Tensor& behind_porous_mask,
                                               core::Tensor& out_mask,
                                               cudaStream_t stream = nullptr);
+
+        // Builds unified per-view foreground random-bg sealing mask [H, W] UInt8 and
+        // completeness sentinel depth map [H, W] Float32:
+        // - Measured solid depth (> 0.25m): kept as positive depth (band-restricted opacity pull)
+        // - Eroded depth-less foreground (fg_render >= 254 away from sky boundary by >= 2px:
+        //   grazing ground/cobblestones, parapet shadows, water, dark alcoves, far buildings):
+        //   sealed with random bg (255) and tagged -1.0f (depth-unrestricted opacity pull -> 0.995)
+        // - Eroded interior verified open sky (fg_bwd == 0 across 5x5): unsealed (0) and tagged -2.0f
+        // - Sky silhouettes and porous-against-sky edges: unsealed (0) and tagged 0.0f (neutral).
+        static void build_foreground_seal_mask(const core::Tensor& solid_depth,
+                                               const core::Tensor& fg_render_mask,
+                                               const core::Tensor& fg_bwd_mask,
+                                               core::Tensor& out_seal_mask,
+                                               core::Tensor& out_seal_depth,
+                                               cudaStream_t stream = nullptr);
 
         [[nodiscard]] bool has_support_shell() const noexcept { return fine_hash_mask_ > 0; }
         [[nodiscard]] size_t visual_support_point_count() const noexcept { return visual_point_count_; }
@@ -233,7 +253,9 @@ namespace lfs::training {
                                         core::Tensor* scaling_raw = nullptr,
                                         const core::Tensor* rotations_raw = nullptr,
                                         std::array<float, 3> up_axis = {0.0f, -1.0f, 0.0f},
-                                        bool enable_virtual_raised = false);
+                                        bool enable_virtual_raised = false,
+                                        bool carve_opaque = true,
+                                        float max_logit_to_suppress = 10.0f);
 
         void reset_freespace_counters(cudaStream_t stream = nullptr);
 

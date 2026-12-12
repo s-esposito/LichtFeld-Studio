@@ -336,16 +336,17 @@ namespace lfs::training {
             std::max(64, std::min(num_pixels / 4, std::max(4096, num_pixels / 20)));
         ++warm_start_attempts_[static_cast<size_t>(frame_idx)];
 
+        const cudaStream_t stream = raw_contig.stream();
         if (gt_contig.dtype() == lfs::core::DataType::UInt8) {
             kernels::launch_ppisp_warm_start_exposure_u8(
                 raw_contig.ptr<float>(), gt_contig.ptr<uint8_t>(), alpha_ptr, mask_f32_ptr, mask_u8_ptr, roi_ptr,
                 segment_and_ignore, exposure_params_.ptr<float>(), exposure_warm_started_.ptr<int32_t>(),
-                exposure_steps_.ptr<int32_t>(), frame_idx, num_pixels, min_valid_pixels, damping, max_abs_ev, nullptr);
+                exposure_steps_.ptr<int32_t>(), frame_idx, num_pixels, min_valid_pixels, damping, max_abs_ev, stream);
         } else if (gt_contig.dtype() == lfs::core::DataType::Float32) {
             kernels::launch_ppisp_warm_start_exposure_f32(
                 raw_contig.ptr<float>(), gt_contig.ptr<float>(), alpha_ptr, mask_f32_ptr, mask_u8_ptr, roi_ptr,
                 segment_and_ignore, exposure_params_.ptr<float>(), exposure_warm_started_.ptr<int32_t>(),
-                exposure_steps_.ptr<int32_t>(), frame_idx, num_pixels, min_valid_pixels, damping, max_abs_ev, nullptr);
+                exposure_steps_.ptr<int32_t>(), frame_idx, num_pixels, min_valid_pixels, damping, max_abs_ev, stream);
         }
     }
 
@@ -850,7 +851,7 @@ namespace lfs::training {
             exposure_params_.ptr<float>(), vignetting_params_.ptr<float>(), color_params_.ptr<float>(),
             crf_params_.ptr<float>(), rgb.ptr<float>(), grad_output.ptr<float>(), exposure_grad_.ptr<float>(),
             vignetting_grad_.ptr<float>(), color_grad_.ptr<float>(), crf_grad_.ptr<float>(), grad_rgb.ptr<float>(), h,
-            w, num_cameras_, num_frames_, camera_idx, frame_idx, nullptr);
+            w, num_cameras_, num_frames_, camera_idx, frame_idx, nullptr, /*restoring_highlight_clamp=*/true);
 
         return grad_rgb;
     }
@@ -869,7 +870,7 @@ namespace lfs::training {
             crf_params_.ptr<float>(), rgb.ptr<float>(), grad.ptr<float>(), exposure_grad_.ptr<float>(),
             vignetting_grad_.ptr<float>(), color_grad_.ptr<float>(), crf_grad_.ptr<float>(), grad.ptr<float>(),
             static_cast<int>(shape[1]), static_cast<int>(shape[2]), num_cameras_, num_frames_, camera_idx, frame_idx,
-            nullptr);
+            nullptr, /*restoring_highlight_clamp=*/true);
     }
 
     lfs::core::Tensor PPISP::backward_with_controller_params(const lfs::core::Tensor& rgb,

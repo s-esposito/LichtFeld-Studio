@@ -807,7 +807,7 @@ namespace lfs::vis::project {
             // Reset path authority without re-applying
             // PRMS onto the live trainer (ownership
             // matrix rule 3).
-            scene_manager.setDatasetPath(camera_root);
+            scene_manager.setDatasetPath(camera_root, ckpt_params.dataset.colmap_from_scene);
             if (auto* data_loader =
                     viewer.getDataLoader()) {
                 auto loader_params =
@@ -888,15 +888,32 @@ namespace lfs::vis::project {
                     .on_stop_or_error = false,
                     .at_step_boundaries = true,
                 });
-                scene_manager.syncLearnedSkyboxNode();
-                if (auto* rendering = viewer.getRenderingManager()) {
-                    if (auto snap = trainer->skybox_snapshot();
-                        snap && trainer->skybox_active()) {
-                        rendering->setLearnedSkybox(std::move(snap), true, true);
-                    } else {
+                auto sync_restored_skybox = [&viewer]() {
+                    auto* sm = viewer.getSceneManager();
+                    auto* tm = viewer.getTrainerManager();
+                    if (!sm || !tm) {
+                        return;
+                    }
+                    sm->syncLearnedSkyboxNode();
+                    if (auto* rendering = viewer.getRenderingManager()) {
+                        if (const auto* active_trainer = tm->getTrainer();
+                            active_trainer && active_trainer->skybox_active()) {
+                            if (auto snap = active_trainer->skybox_snapshot()) {
+                                rendering->setLearnedSkybox(std::move(snap), true, true);
+                                return;
+                            }
+                        }
                         rendering->clearLearnedSkybox();
                         rendering->deactivateAutoSkyboxMode();
                     }
+                };
+                if (viewer.isOnViewerThread()) {
+                    sync_restored_skybox();
+                } else {
+                    viewer.postWork({
+                        .run = std::move(sync_restored_skybox),
+                        .cancel = {},
+                    });
                 }
             }
             LOG_INFO(
@@ -1038,7 +1055,7 @@ namespace lfs::vis::project {
                 }
             }
             data_loader->setParameters(params);
-            scene_manager.setDatasetPath(camera_root);
+            scene_manager.setDatasetPath(camera_root, params.dataset.colmap_from_scene);
             parameter_manager->bindTrainingDataset(params.dataset, params.temporal_training, true);
 
             try {
@@ -1351,6 +1368,11 @@ namespace lfs::vis::project {
                         .data_path);
             if (dataset_root && !dataset_root->empty() &&
                 lfs::core::native_fs::exists(*dataset_root)) {
+                // A SLAM project already has the cameras needed for export in the hydrated scene.
+                if (report.pending_parameters.dataset.colmap_from_scene) {
+                    if (auto* manager = viewer_.getSceneManager())
+                        manager->setDatasetPath(*dataset_root, true);
+                }
                 return false;
             }
             auto parsed_params = checkpointParamsFromReportOrStream(

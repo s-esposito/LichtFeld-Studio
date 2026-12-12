@@ -73,6 +73,8 @@
 namespace lfs::vis {
 
     namespace {
+        constexpr std::string_view kSlamInMemoryLoader = "slam_in_memory";
+
         constexpr float DEFAULT_VOXEL_SIZE = 0.01f;
 
         [[nodiscard]] float computeRobustPointSpan(const core::Tensor& means) {
@@ -381,6 +383,13 @@ namespace lfs::vis {
                                                            std::move(before), std::move(after)));
         }
 
+        [[nodiscard]] bool isSequenceFrame(const core::Scene& scene, const core::NodeId id) {
+            const auto* node = scene.getNodeById(id);
+            const auto* parent = node ? scene.getNodeById(node->parent_id) : nullptr;
+            return node && node->type == core::NodeType::SPLAT &&
+                   parent && parent->type == core::NodeType::PLY_SEQUENCE;
+        }
+
         // Keep exact resident values on the CPU: reflecting again is not an
         // inverse in floating point, and quantized SH must retain its codes/bounds.
         class MirrorUndoEntry final : public op::UndoEntry {
@@ -631,6 +640,68 @@ namespace lfs::vis {
                 collectSubtreeUuids(scene, child_id, result);
             }
         }
+
+        class SplatCropHistory {
+        public:
+            SplatCropHistory(SceneManager& manager, const char* label, std::vector<core::NodeId> targets)
+                : manager_(manager), label_(label), targets_(std::move(targets)) {
+                if (std::ranges::any_of(targets_, [&](auto id) { return isSequenceFrame(manager_.getScene(), id); })) {
+                    // A clean frame can be evicted after Undo. Keep its payload for Redo.
+                    before_ = op::SceneGraphPatchEntry::captureStateByIds(manager_, targets_, options_);
+                } else {
+                    masks_ = std::make_unique<op::SceneSnapshot>(manager_, label_);
+                    masks_->captureTopology();
+                }
+            }
+
+            void finish(const bool changed) {
+                if (masks_) {
+                    masks_->captureAfter();
+                    op::pushSceneSnapshotIfChanged(std::move(masks_));
+                } else if (changed) {
+                    auto after_options = options_;
+                    auto& child_payloads = after_options.payload_uuids.emplace();
+                    const auto& scene = manager_.getScene();
+                    for (const auto& root : before_.roots) {
+                        if (const auto* node = scene.getNodeByUuid(root.uuid)) {
+                            for (const auto child : node->children)
+                                collectSubtreeUuids(scene, child, child_payloads);
+                        }
+                    }
+                    auto after = op::SceneGraphPatchEntry::captureStateByIds(manager_, targets_, after_options);
+                    for (auto& root : after.roots) {
+                        const auto original = std::ranges::find(before_.roots, root.uuid, &op::SceneGraphNodeSnapshot::uuid);
+                        const auto* node = scene.getNodeByUuid(root.uuid);
+                        if (original == before_.roots.end() || !original->shared_model || !node || !node->model)
+                            continue;
+
+                        root.shared_model = original->shared_model;
+                        root.payload_device = original->payload_device;
+                        root.payload_hydration = node->payload_hydration;
+                        root.deleted_mask_override = node->model->has_deleted_mask()
+                                                         ? node->model->deleted().to(core::Device::CPU)
+                                                         : core::Tensor{};
+                    }
+                    op::undoHistory().push(std::make_unique<op::SceneGraphPatchEntry>(
+                        manager_, label_, std::move(before_), std::move(after)));
+                }
+            }
+
+        private:
+            static constexpr op::SceneGraphCaptureOptions options_{
+                .mode = op::SceneGraphCaptureMode::FULL,
+                .include_selected_nodes = false,
+                .include_scene_context = false,
+                .scoped_topology = true,
+                .preserve_stream_frame_visibility = true,
+                .capture_splat_payload_on_cpu = true,
+            };
+            SceneManager& manager_;
+            const char* label_;
+            std::vector<core::NodeId> targets_;
+            op::SceneGraphStateSnapshot before_;
+            std::unique_ptr<op::SceneSnapshot> masks_;
+        };
 
         // Transient nodes are not part of the document, so removing a subtree
         // of nothing but transient nodes leaves nothing to undo.
@@ -1116,8 +1187,10 @@ namespace lfs::vis {
         clearPlyPath(id);
     }
 
-    static std::optional<SceneManager::ColmapExportSource> diskColmapExportSource(
-        const std::filesystem::path& path) {
+    static std::optional<SceneManager::ColmapExportSource> colmapExportSource(
+        const std::filesystem::path& path, const bool from_scene) {
+        if (from_scene && !path.empty())
+            return SceneManager::ColmapExportSource{.folder = path, .from_scene = true};
         bool binary = false;
         auto folder = lfs::io::find_colmap_sparse_model_path(path, &binary);
         if (!folder)
@@ -1125,11 +1198,11 @@ namespace lfs::vis {
         return SceneManager::ColmapExportSource{.folder = std::move(*folder), .binary = binary};
     }
 
-    void SceneManager::setDatasetPath(const std::filesystem::path& path) {
-        auto source = diskColmapExportSource(path);
+    void SceneManager::setDatasetPath(const std::filesystem::path& path, const bool colmap_from_scene) {
+        auto source = colmapExportSource(path, colmap_from_scene);
         std::lock_guard<std::mutex> lock(state_mutex_);
         dataset_path_ = path;
-        disk_colmap_export_source_ = std::move(source);
+        colmap_export_source_ = std::move(source);
     }
 
     void SceneManager::loadSplatFile(const std::filesystem::path& path) {
@@ -1823,7 +1896,7 @@ namespace lfs::vis {
             splat_paths_.clear();
             dataset_path_.clear();
             colmap_sparse_path_.clear();
-            disk_colmap_export_source_.reset();
+            colmap_export_source_.reset();
             ppisp_path_.clear();
             cached_params_.reset();
             in_memory_dataset_backup_.reset();
@@ -1945,10 +2018,15 @@ namespace lfs::vis {
 
         bool trainer_cleared = false;
         const bool record_history = history_mode != HistoryMode::Skip && !isTransientSubtree(scene_, id);
-        const bool capture_full_scene = history_mode != HistoryMode::Record;
+        const bool removes_sequence_crop = node_to_remove->cropRole() &&
+                                           isSequenceFrame(scene_, node_to_remove->parent_id);
+        const bool capture_full_scene = history_mode != HistoryMode::Record && !removes_sequence_crop;
         const bool preserve_node_ids = history_mode == HistoryMode::RecordPreserveIds;
         auto history_options = sceneGraphCaptureOptions(true, true);
         history_options.preserve_node_ids = preserve_node_ids;
+        if (removes_sequence_crop) {
+            history_options.scoped_topology = true;
+        }
         std::optional<op::SceneGraphStateSnapshot> history_before;
         if (record_history) {
             std::vector<core::Uuid> payload_uuids;
@@ -3392,13 +3470,14 @@ namespace lfs::vis {
         const std::filesystem::path& scene_path,
         const lfs::core::events::state::SceneLoaded::Type type,
         const size_t num_gaussians,
-        const int checkpoint_iteration) {
-        auto source = diskColmapExportSource(dataset_path);
+        const int checkpoint_iteration,
+        const bool colmap_from_scene) {
+        auto source = colmapExportSource(dataset_path, colmap_from_scene);
         {
             std::lock_guard<std::mutex> lock(state_mutex_);
             content_type_ = ContentType::Dataset;
             dataset_path_ = dataset_path;
-            disk_colmap_export_source_ = std::move(source);
+            colmap_export_source_ = std::move(source);
         }
 
         state::SceneLoaded{
@@ -3417,14 +3496,14 @@ namespace lfs::vis {
         std::lock_guard lock(state_mutex_);
         if (content_type_ != ContentType::Dataset || dataset_path_.empty())
             return std::nullopt;
-        if (in_memory_dataset_backup_ && in_memory_dataset_backup_->loader_used == "slam_in_memory" &&
+        if (in_memory_dataset_backup_ && in_memory_dataset_backup_->loader_used == kSlamInMemoryLoader &&
             in_memory_dataset_backup_->staging_root == dataset_path_) {
             return ColmapExportSource{
                 .folder = dataset_path_,
                 .from_scene = true,
                 .original_points = in_memory_dataset_backup_->point_cloud};
         }
-        return disk_colmap_export_source_;
+        return colmap_export_source_;
     }
 
     SceneManager::ColmapExportSnapshot SceneManager::captureColmapExportSnapshot(
@@ -3474,10 +3553,11 @@ namespace lfs::vis {
             };
 
             std::optional<InMemoryDatasetBackup> captured_backup;
+            const bool is_slam_handoff = load_result.loader_used == kSlamInMemoryLoader;
             const bool retain_in_memory_backup =
                 !params.temporal_training &&
                 std::holds_alternative<lfs::io::LoadedScene>(load_result.data) &&
-                (load_result.loader_used == "slam_in_memory" ||
+                (is_slam_handoff ||
                  (!path.empty() && !lfs::io::Loader::isDatasetPath(path)));
             if (retain_in_memory_backup) {
                 const auto& loaded_scene = std::get<lfs::io::LoadedScene>(load_result.data);
@@ -3545,6 +3625,7 @@ namespace lfs::vis {
 
             auto dataset_params = params;
             dataset_params.dataset.data_path = path;
+            dataset_params.dataset.colmap_from_scene = retain_in_memory_backup && is_slam_handoff;
             cached_params_ = dataset_params;
 
             auto apply_result = lfs::training::applyLoadResultToScene(dataset_params, scene_, std::move(load_result));
@@ -3569,7 +3650,8 @@ namespace lfs::vis {
             const size_t num_points = visiblePointCloudPointCount(scene_);
 
             finalizeDatasetSceneLoad(dataset_params.temporal_training ? path.parent_path() : path,
-                                     path, state::SceneLoaded::Type::Dataset, num_gaussians);
+                                     path, state::SceneLoaded::Type::Dataset, num_gaussians, 0,
+                                     dataset_params.dataset.colmap_from_scene);
 
             if ((num_gaussians > 0 || num_points > 0) && services().trainerOrNull() && services().trainerOrNull()->getTrainer()) {
                 const size_t pc_count = num_points > 0 ? num_points : num_gaussians;
@@ -3600,6 +3682,7 @@ namespace lfs::vis {
             // Setup training parameters
             auto dataset_params = params;
             dataset_params.dataset.data_path = path;
+            dataset_params.dataset.colmap_from_scene = false;
 
             const bool explicit_colmap_capture = !dataset_params.temporal_training &&
                                                  lfs::training::is_synchronized_colmap_capture_manifest(path);
@@ -3905,7 +3988,14 @@ namespace lfs::vis {
         }
 
         try {
+            const auto source = getColmapExportSource();
             auto trainer = std::make_unique<lfs::training::Trainer>(scene_);
+            if (source && source->from_scene) {
+                auto params = trainer->getParams();
+                params.dataset.data_path = source->folder;
+                params.dataset.colmap_from_scene = true;
+                trainer->setParams(params);
+            }
             trainer_mgr->setScene(&scene_);
             trainer_mgr->setTrainer(std::move(trainer));
 
@@ -4007,6 +4097,8 @@ namespace lfs::vis {
                 throw std::runtime_error("Failed to load checkpoint params: " + params_result.error());
             }
             auto checkpoint_params = *params_result;
+            // Standalone checkpoints load their cameras from a disk dataset.
+            checkpoint_params.dataset.colmap_from_scene = false;
 
             // CLI path overrides
             if (!params.dataset.data_path.empty()) {
@@ -4441,7 +4533,7 @@ namespace lfs::vis {
             std::lock_guard lock(state_mutex_);
             content_type_ = ContentType::SplatFiles;
             dataset_path_.clear();
-            disk_colmap_export_source_.reset();
+            colmap_export_source_.reset();
         }
 
         state::SceneLoaded{
@@ -5526,8 +5618,12 @@ namespace lfs::vis {
         changeContentType(ContentType::SplatFiles);
 
         // Capture scene state for undo/redo before modifying splat data
-        auto snapshot = std::make_unique<op::SceneSnapshot>(*this, "Crop Box");
-        snapshot->captureTopology();
+        std::vector<core::NodeId> crop_targets;
+        crop_targets.reserve(splat_node_names.size());
+        for (const auto& name : splat_node_names)
+            crop_targets.push_back(scene_.getNodeIdByName(name));
+        SplatCropHistory history(*this, "Crop Box", std::move(crop_targets));
+        bool changed = false;
 
         for (const auto& node_name : splat_node_names) {
             auto* node = scene_.getMutableNode(node_name);
@@ -5550,6 +5646,7 @@ namespace lfs::vis {
                     continue;
                 }
                 scene_.markPayloadDiverged(node->id);
+                changed = true;
 
                 LOG_INFO("Cropped '{}': {} -> {} visible", node_name, original_visible, new_visible);
 
@@ -5570,8 +5667,7 @@ namespace lfs::vis {
             }
         }
 
-        snapshot->captureAfter();
-        op::pushSceneSnapshotIfChanged(std::move(snapshot));
+        history.finish(changed);
 
         scene_.notifyMutation(core::Scene::MutationType::MODEL_CHANGED);
     }
@@ -5703,8 +5799,12 @@ namespace lfs::vis {
         changeContentType(ContentType::SplatFiles);
 
         // Capture scene state for undo/redo before modifying splat data
-        auto snapshot = std::make_unique<op::SceneSnapshot>(*this, "Crop Ellipsoid");
-        snapshot->captureTopology();
+        std::vector<core::NodeId> crop_targets;
+        crop_targets.reserve(splat_node_names.size());
+        for (const auto& name : splat_node_names)
+            crop_targets.push_back(scene_.getNodeIdByName(name));
+        SplatCropHistory history(*this, "Crop Ellipsoid", std::move(crop_targets));
+        bool changed = false;
 
         for (const auto& node_name : splat_node_names) {
             auto* node = scene_.getMutableNode(node_name);
@@ -5727,6 +5827,7 @@ namespace lfs::vis {
                 if (new_visible == original_visible)
                     continue;
                 scene_.markPayloadDiverged(node->id);
+                changed = true;
 
                 state::PLYAdded{
                     .name = node_name,
@@ -5744,8 +5845,7 @@ namespace lfs::vis {
             }
         }
 
-        snapshot->captureAfter();
-        op::pushSceneSnapshotIfChanged(std::move(snapshot));
+        history.finish(changed);
 
         scene_.notifyMutation(core::Scene::MutationType::MODEL_CHANGED);
     }
@@ -5773,8 +5873,8 @@ namespace lfs::vis {
         const std::string node_name = target->name;
         changeContentType(ContentType::SplatFiles);
 
-        auto snapshot = std::make_unique<op::SceneSnapshot>(*this, "Crop Polygon");
-        snapshot->captureTopology();
+        SplatCropHistory history(*this, "Crop Polygon", {target->id});
+        bool changed = false;
 
         auto* node = scene_.getMutableNode(node_name);
         try {
@@ -5786,6 +5886,7 @@ namespace lfs::vis {
             LOG_INFO("Polygon cropped '{}': {} -> {} visible", node_name, original_visible, new_visible);
             if (applied_mask.is_valid() && new_visible != original_visible) {
                 scene_.markPayloadDiverged(node->id);
+                changed = true;
                 state::PLYAdded{
                     .name = node_name,
                     .uuid = node->uuid,
@@ -5801,8 +5902,7 @@ namespace lfs::vis {
             LOG_ERROR("Failed to polygon crop '{}': {}", node_name, e.what());
         }
 
-        snapshot->captureAfter();
-        op::pushSceneSnapshotIfChanged(std::move(snapshot));
+        history.finish(changed);
 
         scene_.notifyMutation(core::Scene::MutationType::MODEL_CHANGED);
     }
@@ -6337,6 +6437,13 @@ namespace lfs::vis {
             training_enabled = source->training_enabled;
             if (source->parent_id != core::NULL_NODE) {
                 parent_id = source->parent_id;
+                if (const auto* parent = scene_.getNodeById(parent_id);
+                    parent && parent->type == core::NodeType::PLY_SEQUENCE) {
+                    // A derived still must not become an extra frame in the player's sequence.
+                    parent_id = parent->parent_id;
+                    local_transform = parent->local_transform.get() * local_transform;
+                    visible = parent->visible.get();
+                }
                 if (const auto* parent = scene_.getNodeById(parent_id)) {
                     parent_name = parent->name;
                 }
@@ -6998,12 +7105,11 @@ namespace lfs::vis {
     }
 
     bool SceneManager::hasGaussianClipboard() const {
-        return clipboard_kind_ == ClipboardKind::Gaussians && gaussian_clipboard_ != nullptr;
+        return clipboard_kind_ == ClipboardKind::Gaussians && !clipboard_.empty();
     }
 
     bool SceneManager::copySelectedNodes() {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        gaussian_clipboard_.reset();
         clipboard_.clear();
         clipboard_kind_ = ClipboardKind::None;
 
@@ -7058,7 +7164,6 @@ namespace lfs::vis {
     bool SceneManager::copySelectedGaussians() {
         LOG_TIMER("SceneManager::copySelectedGaussians");
         clipboard_.clear();
-        gaussian_clipboard_.reset();
         clipboard_kind_ = ClipboardKind::None;
 
         if (!scene_.hasSelection())
@@ -7098,6 +7203,11 @@ namespace lfs::vis {
             }
             if (extracted->size() == 0)
                 return;
+
+            // Partial extraction drops the LOD tree. Restore the ordinary splat's
+            // logit-space opacity before the clipboard loses the RAD encoding.
+            if (src.lod_tree && src.lod_tree->lod_opacity_encoded && !extracted->lod_tree)
+                extracted->opacity_raw() = extracted->opacity_raw().logit();
 
             chunks_with_transforms.emplace_back(extracted.get(), world_transform);
             owned_chunks.push_back(std::move(extracted));
@@ -7157,6 +7267,33 @@ namespace lfs::vis {
         if (chunks_with_transforms.empty())
             return false;
 
+        if (std::ranges::any_of(owned_chunks, [](const auto& chunk) { return chunk->has_temporal_motion(); })) {
+            // Independent sources can have different clip intervals and world
+            // transforms. Keep each one in local coordinates for playback.
+            std::vector<ClipboardEntry> entries;
+            entries.reserve(chunks_with_transforms.size());
+            for (const auto& [chunk, transform] : chunks_with_transforms) {
+                LOG_TIMER("SceneManager::copySelectedGaussians.copy_to_cpu");
+                if (!chunk->lod_tree || !chunk->lod_tree->has_tree()) {
+                    entries.push_back({.data = cloneSplatDataToCpu(*chunk), .transform = transform});
+                    continue;
+                }
+
+                auto leaves = lfs::core::extract_lod_leaves(*chunk);
+                if (!leaves) {
+                    LOG_WARN("Cannot copy Gaussians from LOD hierarchy: {}", leaves.error().detail());
+                    return false;
+                }
+                if (leaves->size() != 0)
+                    entries.push_back({.data = cloneSplatDataToCpu(*leaves), .transform = transform});
+            }
+            if (entries.empty())
+                return false;
+            clipboard_ = std::move(entries);
+            clipboard_kind_ = ClipboardKind::Gaussians;
+            return true;
+        }
+
         const auto& [single_chunk, single_transform] = chunks_with_transforms.front();
         const bool can_copy_single_chunk =
             chunks_with_transforms.size() == 1 && single_transform == glm::mat4{1.0f} &&
@@ -7182,11 +7319,11 @@ namespace lfs::vis {
 
         {
             LOG_TIMER("SceneManager::copySelectedGaussians.copy_to_cpu");
-            gaussian_clipboard_ = cloneSplatDataToCpu(*clipboard_source);
+            clipboard_.push_back({.data = cloneSplatDataToCpu(*clipboard_source)});
         }
         clipboard_kind_ = ClipboardKind::Gaussians;
 
-        LOG_INFO("Copied {} Gaussians", gaussian_clipboard_->size());
+        LOG_INFO("Copied {} Gaussians", clipboard_.front().data->size());
         return true;
     }
 
@@ -7205,51 +7342,74 @@ namespace lfs::vis {
     }
 
     std::vector<std::string> SceneManager::pasteGaussians() {
-        if (!hasGaussianClipboard() || gaussian_clipboard_->size() == 0)
+        if (!hasGaussianClipboard())
             return {};
+
+        // Stage every payload before publishing anything to the scene.
+        const auto allocator = makeExternalSplatAllocator();
+        std::vector<std::unique_ptr<core::SplatData>> payloads;
+        payloads.reserve(clipboard_.size());
+        for (const auto& entry : clipboard_) {
+            auto data = cloneSplatDataToCuda(*entry.data);
+            if (allocator) {
+                if (auto migrated = lfs::io::migrateSplatTensorsToAllocator(*data, allocator); !migrated) {
+                    LOG_ERROR("Failed to prepare pasted Gaussians for rendering: {}", migrated.error().format());
+                    return {};
+                }
+            }
+            payloads.push_back(std::move(data));
+        }
 
         const auto history_options = sceneGraphCaptureOptions(true, false);
         auto history_before = op::SceneGraphPatchEntry::captureState(*this, {}, history_options);
+        std::vector<std::string> names;
+        std::vector<core::NodeId> ids;
+        names.reserve(payloads.size());
+        ids.reserve(payloads.size());
 
-        const auto& src = *gaussian_clipboard_;
-        auto data = cloneSplatDataToCuda(src);
-
-        const std::string name = makeUniqueCounterNodeName(scene_, "Selection", clipboard_counter_);
-        if (auto allocator = makeExternalSplatAllocator()) {
-            if (auto migrated = lfs::io::migrateSplatTensorsToAllocator(*data, allocator); !migrated) {
-                LOG_ERROR("Failed to prepare pasted Gaussians '{}' for rendering: {}",
-                          name,
-                          migrated.error().format());
-                return {};
-            }
-            scene_.setCombinedModelAllocator(std::move(allocator));
-        }
-        const size_t count = data->size();
-        core::NodeId pasted_id = core::NULL_NODE;
         {
             core::Scene::Transaction txn(scene_);
-            // The copied Gaussian indices refer to the pre-paste topology.
-            // Paste selects the new node below.
+            // The copied indices refer to the topology before insertion.
             scene_.clearSelection();
-            pasted_id = scene_.addSplat(name, std::move(data));
+            for (size_t i = 0; i < payloads.size(); ++i) {
+                auto name = makeUniqueCounterNodeName(scene_, "Selection", clipboard_counter_);
+                const auto id = scene_.addSplat(name, std::move(payloads[i]));
+                if (id == core::NULL_NODE) {
+                    LOG_WARN("Failed to paste Gaussians as '{}'", name);
+                    for (const auto& inserted : names)
+                        scene_.removeNode(inserted);
+                    return {};
+                }
+                if (clipboard_[i].transform != glm::mat4{1.0f})
+                    scene_.setNodeTransform(id, clipboard_[i].transform);
+                scene_.markPayloadDiverged(id);
+                ids.push_back(id);
+                names.push_back(std::move(name));
+            }
+
+            if (allocator)
+                scene_.setCombinedModelAllocator(allocator);
         }
-        if (pasted_id == core::NULL_NODE) {
-            LOG_WARN("Failed to paste Gaussians as '{}'", name);
-            return {};
-        }
-        scene_.markPayloadDiverged(pasted_id);
         selection_.invalidateNodeMask();
 
-        state::PLYAdded{
-            .name = name,
-            .uuid = scene_.getNodeUuid(pasted_id),
-            .node_gaussians = count,
-            .total_gaussians = scene_.getTotalGaussianCount(),
-            .is_visible = true,
-            .parent_name = "",
-            .is_group = false,
-            .node_type = 0}
-            .emit();
+        std::vector<core::Uuid> payload_uuids;
+        payload_uuids.reserve(ids.size());
+        for (size_t i = 0; i < ids.size(); ++i) {
+            const auto* node = scene_.getNodeById(ids[i]);
+            payload_uuids.push_back(node->uuid);
+            const auto count = node->gaussian_count.load(std::memory_order_acquire);
+            state::PLYAdded{
+                .name = names[i],
+                .uuid = node->uuid,
+                .node_gaussians = count,
+                .total_gaussians = scene_.getTotalGaussianCount(),
+                .is_visible = true,
+                .parent_name = "",
+                .is_group = false,
+                .node_type = 0}
+                .emit();
+            LOG_INFO("Pasted {} Gaussians as '{}'", count, names[i]);
+        }
 
         {
             std::lock_guard lock(state_mutex_);
@@ -7258,10 +7418,8 @@ namespace lfs::vis {
             }
         }
 
-        LOG_INFO("Pasted {} Gaussians as '{}'", count, name);
-        pushSceneGraphHistoryEntry(*this, "Paste", std::move(history_before), {name}, history_options,
-                                   {scene_.getNodeUuid(pasted_id)});
-        return {name};
+        pushSceneGraphHistoryEntry(*this, "Paste", std::move(history_before), names, history_options, payload_uuids);
+        return names;
     }
 
     bool SceneManager::executeMirror(const lfs::core::MirrorAxis axis) {

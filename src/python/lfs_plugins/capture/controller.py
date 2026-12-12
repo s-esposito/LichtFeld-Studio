@@ -19,12 +19,12 @@ from typing import Any
 import lichtfeld as lf
 
 from ..rml_keys import native_key
+from ..training_confirm import slam_project_blocked
 from . import masks as mk
 from . import preferences as prefs
 from .people import PeopleMaskingMixin
 from .camera_director import (
     CameraDirector,
-    _default_export_dir,
     _rgb255,
     _smooth,
     _work_root,
@@ -44,7 +44,7 @@ from .handoff import (
     SlamHandoffMixin,
 )
 
-STAGES = ("capture.stage_source", "capture.stage_range", "capture.stage_mask", "capture.stage_slam", "capture.stage_train")
+STAGES = ("capture.stage_source", "capture.stage_range", "capture.stage_mask", "capture.stage_slam", "capture.stage_dataset_export")
 MONO_FRAME_PREVIEW_MAX_DIM = 640
 _NATURAL_TOKEN_RE = re.compile(r"(\d+)")
 
@@ -115,6 +115,9 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
             pass
 
     def reset(self) -> None:
+        export_cancel = getattr(self, "dataset_export_cancel", None)
+        if export_cancel is not None:
+            export_cancel.set()
         cloud = getattr(self, "_jobs", {}).get("cloud")
         if cloud is not None:
             cloud.cancel()
@@ -167,10 +170,6 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
         self.suggestion: tuple[float, float] | None = None
         self.suggestion_accepted = False
         self.density = "all"
-
-        # Stage 2 frame extraction
-        self.export_frames_future = None
-        self.export_frames_status = ""
 
         # Timeline dock state
         self.timeline_mode = "range"
@@ -268,6 +267,11 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
         self.handoff_phase = "locked"
         self.dataset_dir = ""
         self.export_future = None
+        self.dataset_export_cancel = None
+        self.dataset_export_only = False
+        self.dataset_export_format = "bin"
+        self.dataset_export_undistort = False
+        self.exported_dataset_dir = ""
         self.samples: list[dict[str, Any]] = []
         self.disabled_cameras: list[str] = []
         self.handoff_counts: dict[str, Any] = {}
@@ -323,15 +327,37 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
             })
         return rows
 
+    def _confirm_capture_project(self) -> bool:
+        if not self._project_blocks_capture():
+            return False
+        if self.source is not None:
+            self.error = lf.ui.tr("capture.err_slam_prepared_project_open")
+            self.touch()
+        else:
+            tr = lf.ui.tr
+            new_project = tr("menu.file.new_project")
+
+            def confirm(button):
+                if button == new_project and self._project_blocks_capture():
+                    from ..file_menu import new_project_with_confirmation
+
+                    new_project_with_confirmation()
+
+            lf.ui.confirm_dialog(
+                tr("capture.stage_source"), tr("capture.capture_requires_new_project"),
+                [new_project, tr("common.cancel")], confirm,
+            )
+        return True
+
     def pick_folder(self) -> None:
-        if self.source_change_blocked():
+        if self.source_change_blocked() or self._confirm_capture_project():
             return
         path = lf.ui.open_folder_dialog()
         if path:
             self.open(path)
 
     def pick_file(self) -> None:
-        if self.source_change_blocked():
+        if self.source_change_blocked() or self._confirm_capture_project():
             return
         from . import pick_capture_paths
 
@@ -341,7 +367,8 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
         self.open(picked if len(picked) > 1 else picked[0])
 
     def can_edit_videos(self) -> bool:
-        return self.source_kind == "video" and self.slam_phase == "ready" and not self.source_change_blocked()
+        return (self.source_kind == "video" and self.slam_phase in ("ready", "stopped", "error")
+                and not self.source_change_blocked())
 
     def add_videos(self) -> None:
         if self.can_edit_videos():
@@ -442,7 +469,7 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
         return {"circle": is_fisheye, "rim": is_fisheye, "operator": False}
 
     def source_change_blocked(self) -> bool:
-        return (self.loading or self._people_range is not None or self.export_frames_future is not None or self.slam_phase in ("starting", "running", "finishing")
+        return (self.loading or self._people_range is not None or self.slam_phase in ("starting", "running", "finishing")
                 or self.handoff_phase in ("exporting", "loading", "settling"))
 
     def _confirm_source_change(self, action) -> None:
@@ -658,6 +685,11 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
                     not (bundle["mcap"] or bundle["image_sequences"] or bundle["calibration"] or bundle["masks"])):
                 self.append_videos(bundle["videos"])
                 return
+            # Video list edits reopen the composite source. Extract Video Frames
+            # enters at Range. Neither operation requires starting SLAM.
+            requires_project = auto_start or (initial_stage == 1 and not video_paths_only)
+            if has_primary and requires_project and self._confirm_capture_project():
+                return
             if on_commit is not None:
                 self._confirm_source_change(
                     lambda: self._open_source(paths, initial_stage, auto_start, output_path, calibration_path, masks,
@@ -830,7 +862,7 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
         src = self.source
         if src is None:
             return
-        if src.has_preview_point_cloud:
+        if src.has_preview_point_cloud and not self._project_blocks_capture():
             def _cloud_job():
                 res = src.load_preview_point_cloud(1)
                 if res is None:
@@ -1032,20 +1064,15 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
                 elif not self.loading:
                     self._start_preview_analysis()
 
-        if self.export_frames_future is not None and self.export_frames_future.done():
-            fut, self.export_frames_future = self.export_frames_future, None
-            try:
-                res = fut.result()
-                n = int(res.get("written_frames", 0))
-                out = res.get("output_dir", "")
-                self.export_frames_status = f"Exported {n:,} frames to {out}"
-            except Exception as error:
-                self.export_frames_status = f"Frame export failed: {error}"
-            changed = True
-
         return changed
 
+    def _project_blocks_capture(self) -> bool:
+        preview_nodes = (PREVIEW_NODE, PATH_NODE) if self.preview_cloud else ()
+        return slam_project_blocked(capture_preview_nodes=preview_nodes)
+
     def _show_device_preview(self, pos_t: lf.Tensor, col_t: lf.Tensor, bounds) -> None:
+        if self._project_blocks_capture():
+            return
         scene = lf.get_scene()
         if scene is None:
             return
@@ -1554,21 +1581,6 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
 
     def kept_set(self) -> set[int]:
         return set(self.kept_indices())
-
-    def export_frames(self, output_dir: str | None = None) -> None:
-        src = self.source
-        if self.loading or src is None or self.export_frames_future is not None:
-            return
-        if not output_dir:
-            output_dir = lf.ui.open_folder_dialog()
-        if not output_dir or self.loading or self.source is not src or self.export_frames_future is not None:
-            return
-        rng = self._copy_capture_range()
-        self.export_frames_status = "Exporting frames…"
-        fut = self.pool.submit(src.export_frames, rng, str(output_dir), "jpg", 95)
-        fut.add_done_callback(lambda _f: lf.ui.request_redraw())
-        self.export_frames_future = fut
-        self.touch()
 
     def _copy_capture_range(self):
         rng = lf.capture.CaptureRange()
@@ -2457,7 +2469,6 @@ class CaptureController(PeopleMaskingMixin, SlamHandoffMixin):
             or self._active_range_job is not None
             or self.slam_phase in ("starting", "running", "finishing")
             or self.handoff_phase in ("exporting", "loading", "settling")
-            or self.export_frames_future is not None
             or self._proposal_future is not None
         )
         if busy:

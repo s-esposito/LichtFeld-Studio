@@ -1332,6 +1332,88 @@ def test_browse_background_image_uses_current_image_dialog(training_panel_module
     assert panel._handle.dirty_all_count == 1
 
 
+# Catches the training panel keeping stale advanced-parameter text (e.g. Dataset/Max Width)
+# after the New Project action clears the scene.
+def test_new_project_refreshes_panel_text_buffers(training_panel_module, monkeypatch):
+    panel = training_panel_module.TrainingPanel()
+    panel._handle = _HandleStub()
+    panel._text_bufs["max_width_str"] = "9999"
+    params = _ParamsStub()
+    dataset = _DatasetStub()
+    calls = []
+
+    def new_project(*args, **kwargs):
+        calls.append((args, kwargs))
+
+    monkeypatch.setattr(
+        training_panel_module,
+        "lf",
+        SimpleNamespace(
+            new_project=new_project,
+            optimization_params=lambda: params,
+            dataset_params=lambda: dataset,
+        ),
+    )
+
+    panel._on_action(None, None, ["clear"])
+
+    assert calls == [((), {})]
+    assert panel._text_bufs["max_width_str"] == "2,048"
+    assert panel._handle.dirty_all_count == 1
+
+
+# Catches File -> New Project, confirmation modals, deferred switches, and external
+# lf.new_project() calls leaving panel text buffers stale when trainer_state stays unchanged.
+def test_scene_generation_bump_refreshes_panel_text_buffers(
+    ready_panel_settings, training_panel_module
+):
+    panel, params, dataset, binding, _change, _ = ready_panel_settings
+    iter_key = binding.input_key("iterations")
+    panel._text_bufs["max_width_str"] = "9999"
+    panel._text_bufs["test_every_str"] = "16"
+    panel._text_bufs[iter_key] = "99,999"
+    dataset.max_width = 3840
+    dataset.test_every = 8
+    params.iterations = 30000
+
+    # Mark one unrelated input as actively edited to confirm background scene updates
+    # don't clobber in-progress user typing.
+    class _EditingElement:
+        def __init__(self):
+            self.listeners = {}
+
+        def add_event_listener(self, name, fn):
+            self.listeners[name] = fn
+
+    el = _EditingElement()
+    panel._escape_revert.bind(
+        el,
+        "test_every_str",
+        lambda: panel._canonical_text_buf_value("test_every_str"),
+        lambda snapshot: panel._restore_number_input_snapshot("test_every_str", snapshot),
+    )
+    el.listeners["focus"](None)
+
+    panel._handle.request_update_count = 0
+    panel._handle.dirty_all_count = 0
+    prev_gen = training_panel_module.RuntimeState.scene_generation.value
+    try:
+        training_panel_module.RuntimeState.scene_generation.value = prev_gen + 1
+        assert panel._handle.request_update_count == 1
+        assert panel.on_update(None)
+        assert panel._text_bufs["max_width_str"] == "3,840"
+        assert panel._text_bufs[iter_key] == "30,000"
+        assert panel._text_bufs["test_every_str"] == "16"
+        assert panel._handle.dirty_all_count == 1
+
+        el.listeners["blur"](None)
+        training_panel_module.RuntimeState.scene_generation.value = prev_gen + 2
+        assert panel.on_update(None)
+        assert panel._text_bufs["test_every_str"] == "8"
+    finally:
+        training_panel_module.RuntimeState.scene_generation.value = prev_gen
+
+
 # Catches the mesh resolution row showing for splat or point inits, or a file probe on every redraw.
 def test_mesh_resolution_row_follows_the_init_file(training_panel_module, monkeypatch):
     dataset = SimpleNamespace(init_path="", has_params=lambda: True)
@@ -3246,3 +3328,61 @@ def test_locales_define_the_optgs_conflict_dialog():
         assert training["conflict.optgs_turn_off"].count("{}") == 1, locale_path.name
         assert training["conflict.optgs_set_to"].count("{}") == 2, locale_path.name
         assert training["conflict.btn_change_settings"], locale_path.name
+
+
+def test_dataloader_seed_panel_binding_stepping_and_locales(
+    training_panel_module, monkeypatch
+):
+    module = training_panel_module
+    dataset = _DatasetStub()
+    dataset.dataloader_seed = 42
+    monkeypatch.setattr(module.lf, "dataset_params", lambda: dataset)
+
+    panel = module.TrainingPanel()
+    panel._handle = _HandleStub()
+
+    # Initial canonical text buffer reflects dataset.dataloader_seed.
+    assert panel._canonical_text_buf_value("dataloader_seed_str") == "42"
+
+    # Committing valid integer updates dataset and buffer; negative values revert.
+    panel._text_bufs["dataloader_seed_str"] = "1337"
+    panel._commit_number_input_key("dataloader_seed_str")
+    assert dataset.dataloader_seed == 1337
+    assert panel._text_bufs["dataloader_seed_str"] == "1337"
+
+    panel._text_bufs["dataloader_seed_str"] = "-7"
+    panel._commit_number_input_key("dataloader_seed_str")
+    assert dataset.dataloader_seed == 1337
+    assert panel._text_bufs["dataloader_seed_str"] == "1337"
+
+    # Zero is a valid seed and stepping down clamps at zero.
+    panel._text_bufs["dataloader_seed_str"] = "0"
+    panel._commit_number_input_key("dataloader_seed_str")
+    assert dataset.dataloader_seed == 0
+    panel._apply_num_step("dataloader_seed", -1)
+    assert dataset.dataloader_seed == 0
+    panel._apply_num_step("dataloader_seed", 1)
+    assert dataset.dataloader_seed == 1
+    assert panel._text_bufs["dataloader_seed_str"] == "1"
+
+    # External dataset.dataloader_seed change syncs text buffer.
+    dataset.dataloader_seed = 2026
+    panel._sync_text_bufs({"dataset.dataloader_seed"})
+    assert panel._text_bufs["dataloader_seed_str"] == "2026"
+
+    # Training RML and every bundled locale expose dataloader_seed label & tooltip.
+    project_root = Path(__file__).parent.parent.parent
+    rml = (
+        project_root / "src" / "visualizer" / "gui" / "rmlui" / "resources" / "training.rml"
+    ).read_text(encoding="utf-8")
+    assert 'data-value="dataloader_seed_str"' in rml
+    assert "num_step('dataloader_seed', -1)" in rml
+    assert "num_step('dataloader_seed', 1)" in rml
+
+    locales_dir = project_root / "src" / "visualizer" / "gui" / "resources" / "locales"
+    locale_files = sorted(locales_dir.glob("*.json"))
+    assert len(locale_files) >= 10
+    for locale_path in locale_files:
+        data = json.loads(locale_path.read_text(encoding="utf-8"))
+        assert data["training"]["dataset.dataloader_seed"]
+        assert data["training"]["tooltip.dataloader_seed"]

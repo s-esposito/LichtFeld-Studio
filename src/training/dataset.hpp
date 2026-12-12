@@ -110,15 +110,30 @@ namespace lfs::training {
             // Training can recreate a loader when resuming.  An optional seed
             // makes that recreation produce the same camera order; callers
             // that omit it retain the historical random-device behavior.
-            std::mt19937 gen;
+            std::mt19937_64 gen;
             if (seed_) {
-                const auto epoch_seed = *seed_ + epoch_ * 0x9e3779b97f4a7c15ULL;
-                gen.seed(static_cast<std::uint32_t>(epoch_seed ^ (epoch_seed >> 32)));
+                std::uint64_t z = *seed_ + epoch_ * 0x9e3779b97f4a7c15ULL;
+                z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+                z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+                z ^= (z >> 31);
+                gen.seed(z);
             } else {
                 std::random_device rd;
-                gen.seed(rd());
+                const std::uint64_t hi = static_cast<std::uint64_t>(rd());
+                const std::uint64_t lo = static_cast<std::uint64_t>(rd());
+                gen.seed((hi << 32) ^ lo);
             }
-            std::shuffle(indices_.begin(), indices_.end(), gen);
+            // Explicit unbiased Fisher-Yates shuffle so a given seed produces
+            // the exact same camera order across standard library builds.
+            for (size_t i = size_; i > 1; --i) {
+                const std::uint64_t bound = static_cast<std::uint64_t>(i);
+                const std::uint64_t limit = (std::numeric_limits<std::uint64_t>::max() / bound) * bound;
+                std::uint64_t r = gen();
+                while (r >= limit) {
+                    r = gen();
+                }
+                std::swap(indices_[i - 1], indices_[static_cast<size_t>(r % bound)]);
+            }
 
             index_ = 0;
             ++epoch_;
@@ -222,6 +237,10 @@ namespace lfs::training {
         int prior_target_height = 0;
         bool depth_own_size = false;
         bool normal_own_size = false;
+        // When sidecar prefetching is strided, tags whether this example was
+        // selected as a prior step so Trainer stays aligned even when decode
+        // completions arrive out of order.
+        std::optional<bool> prior_step_hint = std::nullopt;
     };
 
     /// Camera dataset configuration
@@ -231,6 +250,30 @@ namespace lfs::training {
         int test_every = 8;
         lfs::core::SharpenParams sharpen;
     };
+
+    /// Sort cameras into a canonical, loader-independent order so the same
+    /// dataloader seed visits corresponding cameras in the exact same order
+    /// across repeated trainings and across different frames of a capture.
+    inline void sort_cameras_for_deterministic_sampling(
+        std::vector<std::shared_ptr<lfs::core::Camera>>& cameras) {
+        auto normalize_name = [](const std::string& name) {
+            std::string normalized = name;
+            std::replace(normalized.begin(), normalized.end(), '\\', '/');
+            return normalized;
+        };
+        std::stable_sort(
+            cameras.begin(), cameras.end(),
+            [&](const std::shared_ptr<lfs::core::Camera>& lhs,
+                const std::shared_ptr<lfs::core::Camera>& rhs) {
+                if (!lhs || !rhs)
+                    return static_cast<bool>(lhs) < static_cast<bool>(rhs);
+                const auto lhs_name = normalize_name(lhs->image_name());
+                const auto rhs_name = normalize_name(rhs->image_name());
+                if (lhs_name != rhs_name)
+                    return lhs_name < rhs_name;
+                return lhs->uid() < rhs->uid();
+            });
+    }
 
     /// Camera dataset - loads images from cameras
     /// Fraction of cameras whose image is not a JPEG (0.0 = all JPEG, 1.0 = none).
@@ -399,6 +442,14 @@ namespace lfs::training {
         bool use_alpha_as_mask = false; // Extract alpha channel from RGBA as mask
         bool fill_masked_rgb = false;
         bool mask_keep_high_band = false;
+        // Optional iteration-aligned sidecar prefetch throttling (defaults keep every step enabled).
+        size_t prior_initial_iter = 0;
+        size_t depth_stride = 1;
+        size_t depth_end_iter = 0; // 0 = unbounded
+        size_t normal_stride = 1;
+        size_t normal_start_iter = 0;
+        size_t normal_end_iter = 0; // 0 = unbounded
+        bool skip_sidecar_cache = false;
     };
 
     // A depth or normal prior travels at its own size only when that size is known, the camera is not
@@ -497,13 +548,42 @@ namespace lfs::training {
             prefetch_next_batch();
 
             try {
-                auto ready = loader_->get();
+                // Decode workers complete asynchronously and may finish out of
+                // sequence_id order. Hold early arrivals in reorder_buffer_ so
+                // training always observes the exact seeded sampler sequence.
+                lfs::io::ReadyImage ready;
+                while (true) {
+                    if (auto buf_it = reorder_buffer_.find(next_expected_sequence_id_);
+                        buf_it != reorder_buffer_.end()) {
+                        ready = std::move(buf_it->second);
+                        reorder_buffer_.erase(buf_it);
+                        break;
+                    }
+                    if (sequence_to_camera_.empty()) {
+                        return std::nullopt;
+                    }
+                    auto arrived = loader_->get();
+                    if (arrived.sequence_id == next_expected_sequence_id_) {
+                        ready = std::move(arrived);
+                        break;
+                    }
+                    if (!sequence_to_camera_.contains(arrived.sequence_id)) {
+                        lfs::io::PipelinedImageLoader::release_ready_image(arrived);
+                        LOG_ERROR("[PipelinedDataLoader] Unknown sequence_id: {}", arrived.sequence_id);
+                        return std::nullopt;
+                    }
+                    reorder_buffer_.emplace(arrived.sequence_id, std::move(arrived));
+                }
+                ++next_expected_sequence_id_;
+
                 const auto it = sequence_to_camera_.find(ready.sequence_id);
                 if (it == sequence_to_camera_.end()) {
+                    lfs::io::PipelinedImageLoader::release_ready_image(ready);
                     LOG_ERROR("[PipelinedDataLoader] Unknown sequence_id: {}", ready.sequence_id);
                     return std::nullopt;
                 }
-                const size_t camera_idx = it->second;
+                const PendingRequestMeta pending_meta = it->second;
+                const size_t camera_idx = pending_meta.camera_idx;
                 sequence_to_camera_.erase(it);
 
                 auto& cam = dataset_->get_cameras()[camera_idx];
@@ -512,7 +592,7 @@ namespace lfs::training {
 
                 CameraExample example{
                     .data = {cam.get(), std::move(ready.tensor)},
-                    .camera_batch_size = prefetch_group_.size(),
+                    .camera_batch_size = pending_meta.camera_batch_size,
                     .target = lfs::core::Tensor(),
                     .depth_ready_event = ready.depth_ready_event,
                     .normal_ready_event = ready.normal_ready_event,
@@ -521,6 +601,7 @@ namespace lfs::training {
                     std::vector<std::shared_ptr<void>>>(std::move(ready.decoded_frame_leases));
                 example.prior_target_width = ready.prior_target_width;
                 example.prior_target_height = ready.prior_target_height;
+                example.prior_step_hint = pending_meta.prior_step_hint;
                 ready.depth_ready_event = nullptr;
                 ready.normal_ready_event = nullptr;
 
@@ -545,7 +626,7 @@ namespace lfs::training {
                 if (ready.depth && ready.depth->is_valid()) {
                     example.depth = std::move(*ready.depth);
                     example.depth_own_size = ready.depth_own_size;
-                } else if (aux_config_.load_depths && cam->has_depth()) {
+                } else if (pending_meta.requested_depth && aux_config_.load_depths && cam->has_depth()) {
                     auto depth = cam->load_and_get_depth(
                         dataset_->get_resize_factor(),
                         dataset_->get_max_width());
@@ -566,23 +647,28 @@ namespace lfs::training {
         }
 
         void reset() {
+            clear_reorder_buffer();
             loader_->clear();
             sampler_.reset();
             sequence_to_camera_.clear();
             prefetch_group_.clear();
             prefetch_group_index_ = 0;
             next_sequence_id_ = 0;
+            next_expected_sequence_id_ = 0;
+            total_prefetched_ = 0;
             prefetch_next_batch();
         }
 
         // Restarts sampling from `sampler`. Queued requests are dropped, but the
         // loader and its decoded image cache stay warm.
         void restart(Sampler sampler) {
+            clear_reorder_buffer();
             loader_->clear();
             sampler_ = std::move(sampler);
             sequence_to_camera_.clear();
             prefetch_group_.clear();
             prefetch_group_index_ = 0;
+            next_expected_sequence_id_ = next_sequence_id_;
             prefetch_next_batch();
         }
 
@@ -590,6 +676,8 @@ namespace lfs::training {
             if (shutdown_)
                 return;
             shutdown_ = true;
+            clear_reorder_buffer();
+            sequence_to_camera_.clear();
             loader_->shutdown();
         }
 
@@ -598,7 +686,8 @@ namespace lfs::training {
         void observe_training_iteration(const double train_ms,
                                         const double dl_wait_ms,
                                         const std::size_t iter) {
-            loader_->observe_training_iteration(train_ms, dl_wait_ms, iter);
+            loader_->observe_training_iteration(
+                train_ms, dl_wait_ms, iter, sequence_to_camera_.size());
         }
 
         lfs::io::PipelinedImageLoader* get_loader() const { return loader_.get(); }
@@ -606,7 +695,9 @@ namespace lfs::training {
 
     private:
         lfs::io::ImageRequest make_request(const size_t camera_idx,
-                                           const size_t seq_id) const {
+                                           const size_t seq_id,
+                                           const size_t approx_iter,
+                                           std::optional<bool>& prior_step_hint_out) const {
             auto& cam = dataset_->get_cameras()[camera_idx];
             lfs::io::ImageRequest request;
             request.sequence_id = seq_id;
@@ -644,15 +735,29 @@ namespace lfs::training {
                 request.alpha_mask_params.invert = aux_config_.invert_masks;
                 request.alpha_mask_params.threshold = aux_config_.mask_threshold;
             }
-            if (aux_config_.load_depths && cam->has_depth()) {
+            const size_t prior_stride = std::max(aux_config_.depth_stride, aux_config_.normal_stride);
+            const bool prior_step_selected =
+                (prior_stride <= 1) || ((approx_iter % prior_stride) == 0);
+            prior_step_hint_out =
+                (prior_stride > 1) ? std::optional<bool>(prior_step_selected) : std::nullopt;
+            const bool want_depth_this_step =
+                aux_config_.load_depths && prior_step_selected &&
+                (aux_config_.depth_end_iter == 0 || approx_iter < aux_config_.depth_end_iter);
+            const bool want_normal_this_step =
+                aux_config_.load_normals && prior_step_selected &&
+                approx_iter >= aux_config_.normal_start_iter &&
+                (aux_config_.normal_end_iter == 0 || approx_iter < aux_config_.normal_end_iter);
+            if (want_depth_this_step && cam->has_depth()) {
                 request.depth_path = cam->depth_path();
                 request.depth_own_size = prior_keeps_own_size(*cam, cam->depth_prior_size(),
                                                               request.aux_target_width, request.aux_target_height);
+                request.skip_sidecar_cache = aux_config_.skip_sidecar_cache;
             }
-            if (aux_config_.load_normals && cam->has_normal()) {
+            if (want_normal_this_step && cam->has_normal()) {
                 request.normal_path = cam->normal_path();
                 request.normal_own_size = prior_keeps_own_size(*cam, cam->normal_prior_size(),
                                                                request.aux_target_width, request.aux_target_height);
+                request.skip_sidecar_cache = aux_config_.skip_sidecar_cache;
                 request.normal_flip_yz = aux_config_.normal_flip_yz;
                 request.normal_srgb = aux_config_.normal_srgb;
                 const auto rotation = camera_idx < aux_config_.normal_rotation_by_source.size()
@@ -667,11 +772,20 @@ namespace lfs::training {
             return request;
         }
 
+        void clear_reorder_buffer() {
+            for (auto& [seq_id, ready] : reorder_buffer_) {
+                (void)seq_id;
+                lfs::io::PipelinedImageLoader::release_ready_image(ready);
+            }
+            reorder_buffer_.clear();
+        }
+
         void prefetch_next_batch() {
-            while (loader_->in_flight_count() < loader_->adaptive_prefetch_target()) {
+            // Bound total outstanding requests (in-loader + reorder_buffer_) to
+            // adaptive_prefetch_target() so decoded frame ring leases stay bounded.
+            while (sequence_to_camera_.size() < loader_->adaptive_prefetch_target()) {
                 if (prefetch_group_index_ == prefetch_group_.size()) {
-                    // Decode completions can arrive out of order. Keep each
-                    // synchronized group isolated while respecting the slot budget.
+                    // Keep each synchronized group isolated while respecting the slot budget.
                     if (sampler_.grouped() && !sequence_to_camera_.empty())
                         break;
                     auto indices = sampler_.next(1);
@@ -684,11 +798,25 @@ namespace lfs::training {
                 const size_t local_idx = prefetch_group_[prefetch_group_index_++];
                 const size_t camera_idx = dataset_->local_to_source(local_idx);
                 const size_t seq_id = next_sequence_id_++;
-                sequence_to_camera_[seq_id] = camera_idx;
-                auto request = make_request(camera_idx, seq_id);
+                const size_t approx_iter = aux_config_.prior_initial_iter + (++total_prefetched_);
+                std::optional<bool> prior_step_hint;
+                auto request = make_request(camera_idx, seq_id, approx_iter, prior_step_hint);
+                sequence_to_camera_[seq_id] = PendingRequestMeta{
+                    .camera_idx = camera_idx,
+                    .camera_batch_size = prefetch_group_.size(),
+                    .requested_depth = request.depth_path.has_value(),
+                    .prior_step_hint = prior_step_hint,
+                };
                 loader_->prefetch({request});
             }
         }
+
+        struct PendingRequestMeta {
+            size_t camera_idx = 0;
+            size_t camera_batch_size = 1;
+            bool requested_depth = false;
+            std::optional<bool> prior_step_hint = std::nullopt;
+        };
 
         std::shared_ptr<CameraDataset> dataset_;
         Sampler sampler_;
@@ -698,8 +826,11 @@ namespace lfs::training {
         PipelinedAuxiliaryImageConfig aux_config_;
         std::shared_ptr<lfs::io::PipelinedImageLoader> loader_;
 
-        std::unordered_map<size_t, size_t> sequence_to_camera_;
+        std::unordered_map<size_t, PendingRequestMeta> sequence_to_camera_;
+        std::unordered_map<size_t, lfs::io::ReadyImage> reorder_buffer_;
         size_t next_sequence_id_ = 0;
+        size_t next_expected_sequence_id_ = 0;
+        size_t total_prefetched_ = 0;
 
         bool shutdown_ = false;
     };

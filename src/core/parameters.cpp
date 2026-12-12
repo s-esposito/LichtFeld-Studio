@@ -251,6 +251,8 @@ namespace lfs::core {
                     return error;
                 if (auto error = check("min_track_length", "integer", is_json_int32))
                     return error;
+                if (auto error = check("dataloader_seed", "integer", is_json_int32))
+                    return error;
                 if (auto error = check("test_every", "integer", is_json_int32))
                     return error;
                 if (auto error = check("timelapse_images", "array of strings", [](const auto& v) { return v.is_array() && std::ranges::all_of(v, [](const auto& item) { return item.is_string(); }); }))
@@ -535,6 +537,8 @@ namespace lfs::core {
                     dataset.max_width = j["max_width"].get<int>();
                 if (j.contains("min_track_length"))
                     dataset.min_track_length = j["min_track_length"].get<int>();
+                if (j.contains("dataloader_seed"))
+                    dataset.dataloader_seed = j["dataloader_seed"].get<int>();
                 if (j.contains("test_every"))
                     dataset.test_every = j["test_every"].get<int>();
                 if (j.contains("timelapse_images"))
@@ -1565,6 +1569,8 @@ namespace lfs::core {
                 return std::format("max_width must be nonnegative (got {})", max_width);
             if (min_track_length < 0)
                 return std::format("min_track_length must be nonnegative (got {})", min_track_length);
+            if (dataloader_seed < 0)
+                return std::format("dataloader_seed must be nonnegative (got {})", dataloader_seed);
             if (!std::isfinite(mask_threshold) || mask_threshold < 0.0f || mask_threshold > 1.0f)
                 return std::format("dataset mask_threshold must be finite and within [0, 1] (got {})", mask_threshold);
             if (!std::isfinite(loading_params.min_cpu_free_memory_ratio) ||
@@ -1716,39 +1722,40 @@ namespace lfs::core {
                 bg_mode = BackgroundMode::Skysphere;
                 bg_modulation = false;
                 flat_init = true;
-                flat_init_ratio = 0.04f;
+                flat_init_ratio = 0.06f;
                 flat_init_tangent_scale = 1.0f;
                 max_flatness_ratio = 0.08f;
-                init_opacity = 0.60f;
-                opacity_decay = 0.0025f;
-                scale_decay = 0.0012f;
-                means_noise_weight = 0.0f;
-                means_lr = 2.10e-5f;
-                means_lr_end = 2.0e-7f;
-                rotation_lr = 0.00145f;
-                sh_degree = 3;
-                sh_rest_reg = 0.375f;
+                init_opacity = base.init_opacity;
+                opacity_decay = base.opacity_decay;
+                scale_decay = base.scale_decay;
+                scale_reg = base.scale_reg;
+                means_noise_weight = is_mrnf ? 6.0f : 0.0f;
+                means_lr = base.means_lr;
+                means_lr_end = base.means_lr_end;
+                rotation_lr = base.rotation_lr;
+                sh_degree = base.sh_degree;
+                sh_rest_reg = base.sh_rest_reg;
                 vis_opacity_entropy_reg = 0.95f;
                 sky_nullspace_reg = 0.03f;
                 depth_coherence_reg = 0.06f;
                 lidar_solid_field = true;
-                lidar_solid_opacity = 0.40f;
-                sh_degree_interval = scale_step(1000, 1);
+                lidar_solid_opacity = 0.35f;
+                sh_degree_interval = scale_step(base.sh_degree_interval, 1);
                 grow_fraction = is_mrnf ? -1.0f : base.grow_fraction;
-                thin_structure_weight = 0.75f;
+                thin_structure_weight = base.thin_structure_weight;
                 start_refine = scale_step(0, 0);
                 use_lidar_priors = true;
                 use_depth_loss = true;
                 depth_loss_mode = "metric";
-                depth_loss_weight = 0.10f;
+                depth_loss_weight = 0.08f;
                 depth_auto_generate = false;
                 use_normal_loss = true;
                 normal_auto_generate = false;
-                normal_loss_weight = 0.015f;
+                normal_loss_weight = 0.012f;
                 normal_consistency_weight = 0.002f;
                 normal_flatten_weight = 0.0f;
                 normal_start_fraction = 0.05f;
-                normal_end_fraction = 1.0f;
+                normal_end_fraction = 0.45f;
                 normal_loss_space = NormalLossSpace::CameraOpenCV;
                 use_exposure_correction = true;
             } else {
@@ -1764,6 +1771,7 @@ namespace lfs::core {
                 init_opacity = base.init_opacity;
                 opacity_decay = base.opacity_decay;
                 scale_decay = base.scale_decay;
+                scale_reg = base.scale_reg;
                 means_noise_weight = base.means_noise_weight;
                 means_lr = base.means_lr;
                 means_lr_end = base.means_lr_end;
@@ -2148,6 +2156,9 @@ namespace lfs::core {
             json["timelapse_every"] = timelapse_every;
             json["max_width"] = max_width;
             json["min_track_length"] = min_track_length;
+            json["dataloader_seed"] = dataloader_seed;
+            if (colmap_from_scene)
+                json["colmap_from_scene"] = true;
             json["loading_params"] = loading_params.to_json();
             json["invert_masks"] = invert_masks;
             json["mask_threshold"] = mask_threshold;
@@ -2169,6 +2180,10 @@ namespace lfs::core {
             if (j.contains("min_track_length")) {
                 dataset.min_track_length = j["min_track_length"].get<int>();
             }
+            if (j.contains("dataloader_seed")) {
+                dataset.dataloader_seed = j["dataloader_seed"].get<int>();
+            }
+            dataset.colmap_from_scene = j.value("colmap_from_scene", false);
             dataset.test_every = j.at("test_every").get<int>();
             if (j.contains("timelapse_images")) {
                 dataset.timelapse_images =
