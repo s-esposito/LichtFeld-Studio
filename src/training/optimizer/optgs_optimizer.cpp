@@ -177,7 +177,7 @@ namespace lfs::training {
         if (!bindable(sh_values, sh_in_place ? 1 : n) || !bindable(sh_grad, 1))
             return "optgs optimizer: the SH tensors are not contiguous fp32 on the GPU";
 
-        const auto columns = [&](Tensor* const (&t)[5]) {
+        const auto columns = [&](Tensor* const(&t)[5]) {
             return optgs::DeviceColumns{.n = n,
                                         .sh_degree = 3,
                                         .means = column(*t[0]),

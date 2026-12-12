@@ -40,7 +40,7 @@ namespace lfs::training::optgs {
     struct RunParams {
         const char* backend = nullptr; // NULL: the default backend
         int device = 0;
-        uint64_t seed = 0;        // of the initial network state
+        uint64_t seed = 0;      // of the initial network state
         uint32_t knn_every = 0; // steps between neighbour searches; 0: 100
         // 0: every Gaussian stepped (optgs's fastest setting); else only those with a gradient, their neighbours
         // searched every knn_every steps (1: every step, the released config)
