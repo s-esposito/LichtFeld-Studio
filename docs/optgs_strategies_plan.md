@@ -137,7 +137,7 @@ The model was not trained with densification, so the scores check that nothing b
   OOM undo truncates rows, which the size check catches.
 - IGS+ draws split parents with every score clamped to at least 1e-12, so a free row could in principle be drawn; with
   real scores near 1 and at least k nonzero rows, the Gumbel top-k does not pick it in practice. Same under Adam; left.
-- LichtFeld uses optgs.cpp API v4 (`-DOPTGS_CUDA=ON`): the session reads the gradients in AdamOptimizer's buffers
+- LichtFeld uses optgs.cpp API v5 (bound columns since v4; `-DOPTGS_CUDA=ON`): the session reads the gradients in AdamOptimizer's buffers
   and updates the model's tensors in place (bound columns), with no copy of either on either side. It is created once
   from a host copy; its per-row state is remapped only when the strategy changed the rows (`RowMap::changed`). shN is
   bound in place when stored as fp32; its default 16-bit codes go through a canonical fp32 copy each step.
@@ -200,7 +200,14 @@ Bound columns (API v4), the same optgs configs as the table above:
 | IGS+ | 25.87 | 262 s | 25.54, 25.49, 25.75 | 192 s | 3820 MiB |
 | MRNF | 26.19 | 268 s | 26.22 | 203 s | 3950 MiB |
 
-The time saved is v3's per-step copies of the model and gradients and its state remap. The IGS+ v4 runs spread over
-0.26 PSNR with one v3 run above them; whether that gap is noise is open. A candidate cause is that v3 clamped every
-value into the engine's ranges before each step, while v4 clamps only the update, so rows added by densification can
-enter one step out of range.
+The time saved is v3's per-step copies of the model and gradients and its state remap. The IGS+ v4 runs above were
+below v3: v3 clamped every value into the engine's ranges and normalized the quaternions before each step, while v4
+clamps only the update, so the values the strategies write between steps reached the network out of range. With the
+same clamp and normalization in place before each step, IGS+ 25.67, 26.26, 25.77 (mean 25.90, 193 s): v3's again.
+
+Change log of the optgs performance and memory work (one commit each, so any can be reverted alone):
+
+| Commit | Change | Check |
+|---|---|---|
+| 3085bb7a9 | API v4: bound columns, no per-step copies | table above |
+| (next) | Clamp and normalize the inputs before each step | IGS+ mean 25.59 to 25.90, wall unchanged |

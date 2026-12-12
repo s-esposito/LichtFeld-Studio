@@ -189,6 +189,17 @@ namespace lfs::training {
         grad.sh_rest_layout = optgs::SH_SWIZZLED32;
 
         LiveModelMutationGuard guard("optgs optimizer step");
+        // The engine clamps only what it updates, but its network reads the values as inputs: give it them as optgs
+        // sets them (log scales, logit opacities and SH in the model's ranges, unit quaternions; a zero one, a deleted
+        // row's, stays zero), since densifiers and other edits write between steps.
+        model.scaling_raw().slice(0, 0, n).clamp_(-8.0f, 1.0986f);
+        model.opacity_raw().slice(0, 0, n).clamp_(-7.0f, 7.0f);
+        model.sh0().slice(0, 0, n).clamp_(-2.0f, 2.0f);
+        sh_values.clamp_(-2.0f, 2.0f);
+        {
+            Tensor quats = model.rotation_raw().slice(0, 0, n);
+            quats.copy_(quats.div(quats.norm(2.0f, 1, true).clamp_min(1e-12f)));
+        }
         // Bound before every step: densification may have moved the tensors. Host-only after the first bind.
         if (const int st = api.session_bind_device_columns(session_, &params, &grad); st != optgs::OK)
             return std::format("optgs optimizer: binding the Gaussians failed: {}", text(st));
