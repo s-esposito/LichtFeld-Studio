@@ -438,8 +438,8 @@ namespace lfs::training {
         {
             auto* probe = _optimizer->get_state_mutable(ParamType::Means);
             // Without moments (optgs) only the gradients are reset, through the same per-row path.
-            const bool joint_codec = probe && (probe->is_joint() || !_optimizer->keeps_moments());
-            if (joint_codec) {
+            const bool per_row_reset = probe && (probe->is_joint() || !_optimizer->keeps_moments());
+            if (per_row_reset) {
                 auto reset_optimizer_state_at_indices = [&](ParamType param_type) {
                     auto* state = _optimizer->get_state_mutable(param_type);
                     if (!state)
@@ -1145,8 +1145,8 @@ namespace lfs::training {
         {
             auto* probe = _optimizer->get_state_mutable(ParamType::Means);
             // Without moments (optgs) only the gradients are reset, through the same per-row path.
-            const bool joint_codec = probe && (probe->is_joint() || !_optimizer->keeps_moments());
-            if (joint_codec) {
+            const bool per_row_reset = probe && (probe->is_joint() || !_optimizer->keeps_moments());
+            if (per_row_reset) {
                 auto reset_optimizer_state = [&](ParamType param_type) {
                     auto* state = _optimizer->get_state_mutable(param_type);
                     if (!state)

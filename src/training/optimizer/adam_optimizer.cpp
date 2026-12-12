@@ -617,9 +617,6 @@ namespace lfs::training {
                     : capacity;
             const size_t alloc_cap = std::max(effective_capacity, logical_size);
 
-            // Force the direct/reserved allocator for shN so capacity is recorded even when
-            // N already fits in the current swizzled block. Without this, the fast path in
-            // extend_state_for_new_params trips on capacity()==0.
             if (!config_.moments) {
                 // Gradients only, allocated at this capacity by the first get_grad().
                 state = AdamParamState{};
@@ -627,6 +624,9 @@ namespace lfs::training {
                 state.size = logical_size;
                 continue;
             }
+            // Force the direct/reserved allocator for shN so capacity is recorded even when
+            // N already fits in the current swizzled block. Without this, the fast path in
+            // extend_state_for_new_params trips on capacity()==0.
             const size_t prim_capacity = (type == ParamType::ShN)
                                              ? std::max(capacity, static_cast<size_t>(splat_data_.size()))
                                              : alloc_cap;

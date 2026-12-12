@@ -74,6 +74,9 @@ namespace lfs::training {
             return {t.ptr<float>(), static_cast<uint32_t>(row)};
         }
 
+        // The model's value ranges, as optgs.cpp clamps the rows it updates (the released optgs config's).
+        constexpr float kLogScaleMin = -8.0f, kLogScaleMax = 1.0986f, kLogitOpacityMax = 7.0f, kShMax = 2.0f;
+
         // Is `t` bindable as columns: contiguous float32 on the GPU, with at least `rows` rows?
         bool bindable(const Tensor& t, const size_t rows) {
             return t.is_valid() && t.device() == Device::CUDA && t.dtype() == DataType::Float32 && t.is_contiguous() &&
@@ -154,9 +157,11 @@ namespace lfs::training {
         // here and encoded after the step.
         Tensor& sh_rest = model.shN();
         const bool sh_in_place = sh_rest.is_valid() && sh_rest.dtype() == DataType::Float32;
-        const Tensor all = Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int64);
-        if (!sh_in_place)
+        Tensor all; // every row, for the 16-bit codes' decode and encode
+        if (!sh_in_place) {
+            all = Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int64);
             sh_value::gather_shN_to_canonical(model, all, sh_scratch_);
+        }
         Tensor& sh_values = sh_in_place ? sh_rest : sh_scratch_;
         Tensor* const values[] = {&model.means(), &model.scaling_raw(), &model.rotation_raw(), &model.opacity_raw(),
                                   &model.sh0()};
@@ -192,10 +197,10 @@ namespace lfs::training {
         // The engine clamps only what it updates, but its network reads the values as inputs: give it them as optgs
         // sets them (log scales, logit opacities and SH in the model's ranges, unit quaternions; a zero one, a deleted
         // row's, stays zero), since densifiers and other edits write between steps.
-        model.scaling_raw().slice(0, 0, n).clamp_(-8.0f, 1.0986f);
-        model.opacity_raw().slice(0, 0, n).clamp_(-7.0f, 7.0f);
-        model.sh0().slice(0, 0, n).clamp_(-2.0f, 2.0f);
-        sh_values.clamp_(-2.0f, 2.0f);
+        model.scaling_raw().slice(0, 0, n).clamp_(kLogScaleMin, kLogScaleMax);
+        model.opacity_raw().slice(0, 0, n).clamp_(-kLogitOpacityMax, kLogitOpacityMax);
+        model.sh0().slice(0, 0, n).clamp_(-kShMax, kShMax);
+        sh_values.clamp_(-kShMax, kShMax);
         {
             Tensor quats = model.rotation_raw().slice(0, 0, n);
             quats.copy_(quats.div(quats.norm(2.0f, 1, true).clamp_min(1e-12f)));
