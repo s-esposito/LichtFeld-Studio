@@ -16,7 +16,7 @@
 
 namespace lfs::training::optgs {
 
-    inline constexpr uint32_t kApiVersion = 3; // OPTGS_API_VERSION these declarations match
+    inline constexpr uint32_t kApiVersion = 4; // OPTGS_API_VERSION these declarations match
 
     // optgs_status
     enum Status : int {
@@ -46,10 +46,10 @@ namespace lfs::training::optgs {
     };
     static_assert(sizeof(RunParams) == 32 && offsetof(RunParams, seed) == 16 && offsetof(RunParams, knn_every) == 24 &&
                       offsetof(RunParams, active_only) == 28,
-                  "optgs_run_params of API version 3");
+                  "optgs_run_params of API version 4");
 
     // optgs_gaussians_view: means [n,3], log scales [n,3], quaternions [n,4] WXYZ, logit opacities [n],
-    // sh [n,3,(sh_degree+1)^2] channel-major. Host or (the *_device calls) CUDA device memory.
+    // sh [n,3,(sh_degree+1)^2] channel-major, in host memory (the session's creation).
     struct GaussiansView {
         uint32_t n = 0, sh_degree = 0;
         const float* means = nullptr;
@@ -59,7 +59,24 @@ namespace lfs::training::optgs {
         const float* sh = nullptr;
     };
 
-    // optgs_row_origin, for set_gaussians_device's per-row origin
+    // optgs_column: a CUDA device pointer to row 0 and the floats between rows; a row's components are contiguous.
+    struct Column {
+        float* ptr = nullptr;
+        uint32_t row_stride = 0;
+    };
+    // sh_rest's layouts, element f = coeff * 3 + channel of the 15 coefficients after the DC term.
+    inline constexpr uint32_t SH_ROWS = 0u;       // OPTGS_SH_ROWS: [rows, 15, 3], row_stride apart
+    inline constexpr uint32_t SH_SWIZZLED32 = 1u; // OPTGS_SH_SWIZZLED32: LichtFeld's float4 groups of 32 rows
+    // optgs_device_columns: raw values (or their gradient), SH degree 3.
+    struct DeviceColumns {
+        uint32_t n = 0, sh_degree = 0;
+        Column means, log_scales, quats_wxyz, logit_opacities, sh0, sh_rest;
+        uint32_t sh_rest_layout = SH_ROWS;
+    };
+    static_assert(sizeof(Column) == 16 && sizeof(DeviceColumns) == 112 && offsetof(DeviceColumns, sh_rest_layout) == 104,
+                  "optgs_device_columns of API version 4");
+
+    // optgs_row_origin, for set_gaussians_bound's per-row origin
     enum RowOrigin : uint8_t { ROW_KEPT = 0,
                                ROW_CHILD = 1,
                                ROW_FRESH = 2,
@@ -75,11 +92,10 @@ namespace lfs::training::optgs {
         int (*model_load)(const char* gguf_path, Model** out);
         void (*model_free)(Model*);
         int (*session_create_optimizer)(const Model*, const GaussiansView* init, const RunParams*, Session** out);
-        int (*session_step_with_device_gradients)(Session*, const GaussiansView* grads);
-        int (*session_read_gaussians_device)(const Session*, float* means, float* log_scales, float* quats_wxyz,
-                                             float* logit_opacities, float* sh);
-        int (*session_set_gaussians_device)(Session*, const GaussiansView*, const int32_t* source,
-                                            const uint8_t* origin, uint32_t flags);
+        int (*session_bind_device_columns)(Session*, const DeviceColumns* params, const DeviceColumns* grads);
+        int (*session_step_bound)(Session*);
+        int (*session_set_gaussians_bound)(Session*, uint32_t n, const int32_t* source, const uint8_t* origin,
+                                           uint32_t flags);
         void (*session_free)(Session*);
     };
 

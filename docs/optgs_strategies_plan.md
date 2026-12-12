@@ -137,7 +137,10 @@ The model was not trained with densification, so the scores check that nothing b
   OOM undo truncates rows, which the size check catches.
 - IGS+ draws split parents with every score clamped to at least 1e-12, so a free row could in principle be drawn; with
   real scores near 1 and at least k nonzero rows, the Gumbel top-k does not pick it in practice. Same under Adam; left.
-- LichtFeld uses optgs.cpp API v3 (`-DOPTGS_CUDA=ON`).
+- LichtFeld uses optgs.cpp API v4 (`-DOPTGS_CUDA=ON`): the session reads the gradients in AdamOptimizer's buffers
+  and updates the model's tensors in place (bound columns), with no copy of either on either side. It is created once
+  from a host copy; its per-row state is remapped only when the strategy changed the rows (`RowMap::changed`). shN is
+  bound in place when stored as fp32; its default 16-bit codes go through a canonical fp32 copy each step.
 - Settings: optgs's two step variants are exposed as `--optgs-active-only` (only the Gaussians with a gradient, their
   neighbours searched every step: the model's released config) and `--optgs-knn-every N` (otherwise; default 100).
   Backend and device stay fixed (CUDA device 0, where LichtFeld's tensors are).
@@ -188,3 +191,16 @@ settings (optgs's included: no regularizers, SH interval 1, aligned refinement) 
 Views per update, MCMC with the same settings: Adam with 1 view per update 25.66 (115 s), with 8 views per update
 24.85 (100 s; an eighth of the updates at the same learning rates); optgs with its default 8 25.44 (288 s), as before
 the change (25.46).
+
+Bound columns (API v4), the same optgs configs as the table above:
+
+| Strategy | v3 PSNR | v3 wall | v4 PSNR | v4 wall | v4 peak VRAM |
+|---|---|---|---|---|---|
+| MCMC | 25.46 | 278 s | 25.61 | 224 s | 3940 MiB |
+| IGS+ | 25.87 | 262 s | 25.54, 25.49, 25.75 | 192 s | 3820 MiB |
+| MRNF | 26.19 | 268 s | 26.22 | 203 s | 3950 MiB |
+
+The time saved is v3's per-step copies of the model and gradients and its state remap. The IGS+ v4 runs spread over
+0.26 PSNR with one v3 run above them; whether that gap is noise is open. A candidate cause is that v3 clamped every
+value into the engine's ranges before each step, while v4 clamps only the update, so rows added by densification can
+enter one step out of range.

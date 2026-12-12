@@ -7,9 +7,10 @@
 // optgs.cpp's learned optimizer in place of Adam (--optimizer optgs). LichtFeld renders, computes the loss and
 // backpropagates as usual, on the deferred backward path that leaves the gradients in AdamOptimizer's buffers; this
 // class takes the update step from them. AdamOptimizer adds up the gradients of several views before each step
-// (--views-per-update; by default kOptgsViewsPerStep, what the model was trained on). LichtFeld's Gaussians are the
-// reference: before each step they are set into the optgs session (MCMC's noise moves them after each step, and the
-// strategy densifies them, as recorded in row_map()), and the stepped values are written back.
+// (--views-per-update; by default kOptgsViewsPerStep, what the model was trained on). The optgs session reads those
+// gradients and updates the model's tensors in place (optgs.cpp's bound columns, API version 4), keeping no copy of
+// either; between steps the strategy densifies the model, as recorded in row_map(), and the session's per-row state
+// follows.
 
 #include "optgs_library.hpp"
 #include "row_map.hpp"
@@ -62,8 +63,8 @@ namespace lfs::training {
         int steps_done_ = 0;
         std::string error_;
         RowMap row_map_;
-        // Scratch in optgs's layout, reused between steps while the count stays.
-        lfs::core::Tensor out_means_, out_scales_, out_quats_, out_opacities_, out_sh_;
+        // shN in canonical fp32 [n,15,3] while its values are stored as 16-bit codes, bound in their place.
+        lfs::core::Tensor sh_scratch_;
     };
 
 } // namespace lfs::training

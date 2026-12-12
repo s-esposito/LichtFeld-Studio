@@ -100,9 +100,9 @@ namespace lfs::training::optgs {
         bind(a.model_load, "optgs_model_load");
         bind(a.model_free, "optgs_model_free");
         bind(a.session_create_optimizer, "optgs_session_create_optimizer");
-        bind(a.session_step_with_device_gradients, "optgs_session_step_with_device_gradients");
-        bind(a.session_read_gaussians_device, "optgs_session_read_gaussians_device");
-        bind(a.session_set_gaussians_device, "optgs_session_set_gaussians_device");
+        bind(a.session_bind_device_columns, "optgs_session_bind_device_columns");
+        bind(a.session_step_bound, "optgs_session_step_bound");
+        bind(a.session_set_gaussians_bound, "optgs_session_set_gaussians_bound");
         bind(a.session_free, "optgs_session_free");
         if (missing)
             return std::unexpected(std::format("optgs optimizer: '{}' has no {}.", path, missing));

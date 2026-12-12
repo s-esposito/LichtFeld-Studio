@@ -47,7 +47,10 @@ namespace lfs::training {
             origin_ = Tensor::zeros(TensorShape({n}), Device::CUDA, DataType::Int32);
             marked_n_ = n;
             reset_opacity_moments_ = false;
+            changed_ = false;
         }
+        // Whether a change was recorded since the mark: every row is otherwise still its own source, kept.
+        bool changed() const { return changed_; }
         bool empty() const { return !source_.is_valid(); }
         size_t size() const { return source_.is_valid() ? source_.numel() : 0; }
 
@@ -58,6 +61,7 @@ namespace lfs::training {
                 return;
             const lfs::core::Tensor source = source_.index_select(0, from);
             const lfs::core::Tensor child = derived(from, Child);
+            changed_ = true;
             source_.index_put_(to, source);
             origin_.index_put_(to, child);
             origin_.index_put_(from, child);
@@ -68,6 +72,7 @@ namespace lfs::training {
         void append_copies(const lfs::core::Tensor& from) {
             if (empty() || from.numel() == 0)
                 return;
+            changed_ = true;
             source_ = lfs::core::Tensor::cat({source_, source_.index_select(0, from)}, 0);
             origin_ = lfs::core::Tensor::cat({origin_, derived(from, New)}, 0);
         }
@@ -78,6 +83,7 @@ namespace lfs::training {
             if (empty() || n <= size())
                 return;
             const size_t added = n - size();
+            changed_ = true;
             source_ = lfs::core::Tensor::cat({source_, filled(added, -1)}, 0);
             origin_ = lfs::core::Tensor::cat({origin_, filled(added, Fresh)}, 0);
         }
@@ -87,6 +93,7 @@ namespace lfs::training {
         void mark_children(const lfs::core::Tensor& rows) {
             if (empty() || rows.numel() == 0)
                 return;
+            changed_ = true;
             origin_.index_put_(rows, derived(rows, Child));
         }
 
@@ -96,6 +103,7 @@ namespace lfs::training {
             if (empty() || rows.numel() == 0)
                 return;
             const bool any = marked_n_ > 0;
+            changed_ = true;
             source_.index_put_(rows, filled(rows.numel(), any ? 0 : -1));
             origin_.index_put_(rows, filled(rows.numel(), any ? New : Fresh));
         }
@@ -104,18 +112,20 @@ namespace lfs::training {
         void select(const lfs::core::Tensor& keep) {
             if (empty())
                 return;
+            changed_ = true;
             source_ = source_.index_select(0, keep).contiguous();
             origin_ = origin_.index_select(0, keep).contiguous();
         }
 
         // Every row's opacity moments zeroed at the next step, the rest kept (an opacity reset).
-        void reset_opacity_moments() { reset_opacity_moments_ = true; }
+        void reset_opacity_moments() { reset_opacity_moments_ = changed_ = true; }
         bool opacity_moments_reset() const { return reset_opacity_moments_; }
 
         // Rows (int64) whose state is dropped: deleted rows, kept in place until something takes them.
         void clear(const lfs::core::Tensor& rows) {
             if (empty() || rows.numel() == 0)
                 return;
+            changed_ = true;
             source_.index_put_(rows, filled(rows.numel(), -1));
             origin_.index_put_(rows, filled(rows.numel(), Fresh));
         }
@@ -124,6 +134,7 @@ namespace lfs::training {
         // a row moved keeps its source and origin.
         template <typename Visit>
         void for_each_row_tensor(Visit&& visit) {
+            changed_ = true;
             visit(source_);
             visit(origin_);
         }
@@ -148,6 +159,7 @@ namespace lfs::training {
         lfs::core::Tensor source_, origin_;
         size_t marked_n_ = 0;
         bool reset_opacity_moments_ = false;
+        bool changed_ = false;
     };
 
 } // namespace lfs::training

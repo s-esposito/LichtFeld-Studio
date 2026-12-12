@@ -8,7 +8,6 @@
 #include "core/cuda/sh_layout.cuh"
 #include "core/logger.hpp"
 #include "core/splat_data.hpp"
-#include "core/tensor/internal/cuda_stream_context.hpp"
 #include "lfs/training/live_model_mutation_guard.hpp"
 #include "lfs/training/sh_value_storage.hpp"
 
@@ -67,35 +66,18 @@ namespace lfs::training {
             return r;
         }
 
-        // The gradients the deferred backward left in the optimizer's buffers, in the same layout. The shN gradient
-        // is fp32 in the swizzled layout, whatever the values' storage.
-        Rows gradient_rows(lfs::core::SplatData& model, AdamOptimizer& opt) {
-            Rows r;
-            r.n = static_cast<uint32_t>(model.size());
-            const auto rest = static_cast<uint32_t>(model.max_sh_coeffs_rest());
-            r.sh_degree = degree_of(rest);
-            const auto rows = [&](ParamType type, int width) {
-                return opt.get_grad(type).slice(0, 0, r.n).contiguous().reshape({static_cast<int>(r.n), width});
-            };
-            r.means = rows(ParamType::Means, 3);
-            r.scales = rows(ParamType::Scaling, 3);
-            r.quats = rows(ParamType::Rotation, 4);
-            r.opacities = rows(ParamType::Opacity, 1);
-            const Tensor sh0 = rows(ParamType::Sh0, 3).reshape({static_cast<int>(r.n), 1, 3});
-            Tensor canonical;
-            if (rest > 0) {
-                canonical = Tensor::empty(TensorShape({r.n, rest, 3u}), Device::CUDA, DataType::Float32);
-                lfs::core::undo_reorder_sh_from_swizzled(opt.get_grad(ParamType::ShN).ptr<float>(),
-                                                         canonical.ptr<float>(), r.n, rest, rest,
-                                                         lfs::core::getCurrentCUDAStream());
-            }
-            r.sh = pack_sh(sh0, canonical);
-            return r;
+        // A contiguous CUDA float tensor as an optgs column: row 0 and the floats between rows.
+        optgs::Column column(Tensor& t) {
+            size_t row = 1;
+            for (size_t d = 1; d < t.shape().rank(); ++d)
+                row *= t.shape()[d];
+            return {t.ptr<float>(), static_cast<uint32_t>(row)};
         }
 
-        void ensure(Tensor& t, const TensorShape& shape) {
-            if (!t.is_valid() || t.shape() != shape)
-                t = Tensor::empty(shape, Device::CUDA, DataType::Float32);
+        // Is `t` bindable as columns: contiguous float32 on the GPU, with at least `rows` rows?
+        bool bindable(const Tensor& t, const size_t rows) {
+            return t.is_valid() && t.device() == Device::CUDA && t.dtype() == DataType::Float32 && t.is_contiguous() &&
+                   t.shape().rank() > 0 && t.shape()[0] >= rows;
         }
     } // namespace
 
@@ -136,63 +118,86 @@ namespace lfs::training {
     std::string OptgsOptimizer::run_step(lfs::core::SplatData& model, AdamOptimizer& gradients) {
         const optgs::Api& api = model_->library()->api();
         const auto text = [&](int status) { return model_->library()->status_text(status); };
-        const Rows values = model_rows(model);
-        const uint32_t n = values.n;
+        const auto n = static_cast<uint32_t>(model.size());
+        if (model.max_sh_coeffs_rest() != 15)
+            return std::format("optgs optimizer: the model holds {} SH coefficients after the DC term; optgs needs SH "
+                               "degree 3 (15)",
+                               model.max_sh_coeffs_rest());
 
         if (!session_) {
-            // Created on the Gaussians as they are at the first step. The C API takes them from host memory here.
+            // Created on the Gaussians as they are at the first step, from host memory (the C API's only creation).
+            // The first bind below writes them back as the session made them (clamped).
+            const Rows values = model_rows(model);
             const Rows host{values.means.cpu(), values.scales.cpu(), values.quats.cpu(), values.opacities.cpu(),
                             values.sh.cpu(), n, values.sh_degree};
             const optgs::GaussiansView init = host.view();
             if (const int st = api.session_create_optimizer(model_->get(), &init, &run_, &session_); st != optgs::OK)
                 return std::format("optgs optimizer: creating the session failed: {}", text(st));
-        } else {
-            if (row_map_.size() != n)
-                return std::format("optgs optimizer: the model has {} Gaussians, but the densifier's changes account "
-                                   "for {}: something changed the rows without recording them",
-                                   n, row_map_.size());
-            // The values may have changed since the last step (MCMC's noise moves the means after each step), and the
-            // rows with them (densification): set them, the optimizer state following the rows along the map.
+        } else if (row_map_.size() != n) {
+            return std::format("optgs optimizer: the model has {} Gaussians, but the densifier's changes account for "
+                               "{}: something changed the rows without recording them",
+                               n, row_map_.size());
+        } else if (row_map_.changed()) {
+            // The densifier changed the rows: the session's per-row state follows them along the map. The values are
+            // already the model's.
             const Tensor origin = row_map_.origin().to(DataType::UInt8);
-            const optgs::GaussiansView set = values.view();
-            if (const int st = api.session_set_gaussians_device(session_, &set, row_map_.source().ptr<int32_t>(),
-                                                                origin.ptr<uint8_t>(),
-                                                                row_map_.opacity_moments_reset() ? optgs::RESET_OPACITY_MOMENTS : 0u);
+            if (const int st = api.session_set_gaussians_bound(session_, n, row_map_.source().ptr<int32_t>(),
+                                                               origin.ptr<uint8_t>(),
+                                                               row_map_.opacity_moments_reset() ? optgs::RESET_OPACITY_MOMENTS : 0u);
                 st != optgs::OK)
                 return std::format("optgs optimizer: setting the Gaussians failed: {}", text(st));
         }
         row_map_.reset(n);
 
-        const Rows grads = gradient_rows(model, gradients);
-        const optgs::GaussiansView g = grads.view();
-        if (const int st = api.session_step_with_device_gradients(session_, &g); st != optgs::OK)
+        // The session reads the gradients in the optimizer's buffers and updates the model's tensors in place. shN is
+        // bound in place when stored as fp32 (swizzled); its 16-bit codes go through a canonical fp32 copy, decoded
+        // here and encoded after the step.
+        Tensor& sh_rest = model.shN();
+        const bool sh_in_place = sh_rest.is_valid() && sh_rest.dtype() == DataType::Float32;
+        const Tensor all = Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int64);
+        if (!sh_in_place)
+            sh_value::gather_shN_to_canonical(model, all, sh_scratch_);
+        Tensor& sh_values = sh_in_place ? sh_rest : sh_scratch_;
+        Tensor* const values[] = {&model.means(), &model.scaling_raw(), &model.rotation_raw(), &model.opacity_raw(),
+                                  &model.sh0()};
+        Tensor* const grads[] = {&gradients.get_grad(ParamType::Means), &gradients.get_grad(ParamType::Scaling),
+                                 &gradients.get_grad(ParamType::Rotation), &gradients.get_grad(ParamType::Opacity),
+                                 &gradients.get_grad(ParamType::Sh0)};
+        Tensor& sh_grad = gradients.get_grad(ParamType::ShN);
+        for (int i = 0; i < 5; ++i)
+            if (!bindable(*values[i], n) || !bindable(*grads[i], n))
+                return std::format("optgs optimizer: a parameter or gradient tensor ({}) is not contiguous fp32 on the "
+                                   "GPU with {} rows",
+                                   i, n);
+        if (!bindable(sh_values, sh_in_place ? 1 : n) || !bindable(sh_grad, 1))
+            return "optgs optimizer: the SH tensors are not contiguous fp32 on the GPU";
+
+        const auto columns = [&](Tensor* const (&t)[5]) {
+            return optgs::DeviceColumns{.n = n,
+                                        .sh_degree = 3,
+                                        .means = column(*t[0]),
+                                        .log_scales = column(*t[1]),
+                                        .quats_wxyz = column(*t[2]),
+                                        .logit_opacities = column(*t[3]),
+                                        .sh0 = column(*t[4])};
+        };
+        optgs::DeviceColumns params = columns(values);
+        params.sh_rest = sh_in_place ? optgs::Column{sh_values.ptr<float>(), 0} : column(sh_values);
+        params.sh_rest_layout = sh_in_place ? optgs::SH_SWIZZLED32 : optgs::SH_ROWS;
+        optgs::DeviceColumns grad = columns(grads);
+        grad.sh_rest = {sh_grad.ptr<float>(), 0};
+        grad.sh_rest_layout = optgs::SH_SWIZZLED32;
+
+        LiveModelMutationGuard guard("optgs optimizer step");
+        // Bound before every step: densification may have moved the tensors. Host-only after the first bind.
+        if (const int st = api.session_bind_device_columns(session_, &params, &grad); st != optgs::OK)
+            return std::format("optgs optimizer: binding the Gaussians failed: {}", text(st));
+        if (const int st = api.session_step_bound(session_); st != optgs::OK)
             return std::format("optgs optimizer: step {} failed: {}", steps_done_ + 1, text(st));
         ++steps_done_;
+        if (!sh_in_place)
+            sh_value::scatter_canonical_into_shN(model, all, sh_scratch_);
 
-        ensure(out_means_, TensorShape({n, 3u}));
-        ensure(out_scales_, TensorShape({n, 3u}));
-        ensure(out_quats_, TensorShape({n, 4u}));
-        ensure(out_opacities_, TensorShape({n, 1u}));
-        ensure(out_sh_, TensorShape({n, 3u, 16u}));
-        if (const int st = api.session_read_gaussians_device(session_, out_means_.ptr<float>(), out_scales_.ptr<float>(),
-                                                             out_quats_.ptr<float>(), out_opacities_.ptr<float>(),
-                                                             out_sh_.ptr<float>());
-            st != optgs::OK)
-            return std::format("optgs optimizer: reading the Gaussians failed: {}", text(st));
-
-        // Back into the model: sh [n,3,16] to sh0 [n,1,3] and the rest [n,rest,3], quantized again if it is.
-        LiveModelMutationGuard guard("optgs optimizer step");
-        const auto rest = static_cast<size_t>(model.max_sh_coeffs_rest());
-        const Tensor sh = out_sh_.slice(2, 0, 1 + rest).permute({0, 2, 1}).contiguous(); // [n,1+rest,3]
-        model.means().slice(0, 0, n).copy_from(out_means_);
-        model.scaling_raw().slice(0, 0, n).copy_from(out_scales_);
-        model.rotation_raw().slice(0, 0, n).copy_from(out_quats_);
-        model.opacity_raw().slice(0, 0, n).copy_from(out_opacities_);
-        model.sh0().slice(0, 0, n).copy_from(sh.slice(1, 0, 1).contiguous());
-        if (rest > 0) {
-            const Tensor all = Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int64);
-            sh_value::scatter_canonical_into_shN(model, all, sh.slice(1, 1, 1 + rest).contiguous());
-        }
         // optgs steps every row by default (RunParams::active_only 0), soft-deleted ones too. A deleted row stays dead
         // by its zero rotation until a strategy reuses it: keep it zero.
         if (model.has_deleted_mask()) {

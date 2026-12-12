@@ -130,3 +130,18 @@ TEST(RowMap, PermutedWithTheModel) {
     map.for_each_row_tensor([&](Tensor& t) { t = t.index_select(0, perm).contiguous(); });
     expect(map, {2, -1, 1}, {K, F, K});
 }
+
+TEST(RowMap, ChangedUntilTheNextMark) {
+    RowMap map;
+    map.reset(3);
+    EXPECT_FALSE(map.changed());
+    map.relocate(rows({0}), rows({2}));
+    EXPECT_TRUE(map.changed());
+    map.reset(3);
+    EXPECT_FALSE(map.changed());
+    map.reset_opacity_moments();
+    EXPECT_TRUE(map.changed());
+    map.reset(3);
+    map.for_each_row_tensor([](Tensor&) {});
+    EXPECT_TRUE(map.changed());
+}
