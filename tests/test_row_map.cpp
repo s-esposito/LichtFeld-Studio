@@ -142,6 +142,8 @@ TEST(RowMap, ChangedUntilTheNextMark) {
     map.reset_opacity_moments();
     EXPECT_TRUE(map.changed());
     map.reset(3);
-    map.for_each_row_tensor([](Tensor&) {});
+    map.for_each_row_tensor([](Tensor&) {}); // a read, as the refine undo snapshot's
+    EXPECT_FALSE(map.changed());
+    map.mark_changed(); // after a permutation
     EXPECT_TRUE(map.changed());
 }

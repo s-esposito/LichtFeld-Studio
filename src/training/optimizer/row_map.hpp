@@ -131,13 +131,14 @@ namespace lfs::training {
         }
 
         // Row tensors to permute with the model's rows (a Morton reorder, through IStrategy::for_each_gaussian_row):
-        // a row moved keeps its source and origin.
+        // a row moved keeps its source and origin. Visiting does not mark the map changed, since visitors also only
+        // read (the refine undo snapshot, every iteration): one that permutes calls mark_changed().
         template <typename Visit>
         void for_each_row_tensor(Visit&& visit) {
-            changed_ = true;
             visit(source_);
             visit(origin_);
         }
+        void mark_changed() { changed_ = true; }
 
         const lfs::core::Tensor& source() const { return source_; }
         const lfs::core::Tensor& origin() const { return origin_; }

@@ -2641,6 +2641,8 @@ namespace lfs::training {
             model, &strategy_->get_optimizer(), nullptr,
             [this](const morton::RowVisitor& visit) { strategy_->for_each_gaussian_row(visit); });
         if (res.applied) {
+            if (optgs_)
+                optgs_->row_map().mark_changed(); // the session's per-row state follows the permutation
             last_morton_size_ = n;
             last_morton_iter_ = iter;
             sky_vote_views_ = 0;

@@ -210,4 +210,6 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | Commit | Change | Check |
 |---|---|---|
 | 3085bb7a9 | API v4: bound columns, no per-step copies | table above |
-| (next) | Clamp and normalize the inputs before each step | IGS+ mean 25.59 to 25.90, wall unchanged |
+| 4bc802b06 | Clamp and normalize the inputs before each step | IGS+ mean 25.59 to 25.90, wall unchanged |
+| 407831949 | API v5; active_only still searches every step | MCMC 25.50, 226 s |
+| (next) | RowMap marked changed only by real changes: the refine undo snapshot read it every iteration, so every step remapped the engine's state | MCMC 25.50, 226 to 206 s; IGS+ 25.63, 193 to 179 s; update step 27.8 to 25.0 ms, 310 to 28 MB copied |
