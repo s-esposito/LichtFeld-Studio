@@ -397,15 +397,14 @@ namespace lfs::training {
             keep_gradients_ = true;
             return;
         }
+        stepped_ = true;
         if (external_step_) {
-            stepped_ = external_step_(iteration);
-            keep_gradients_ = !stepped_;
+            external_step_(iteration);
             return;
         }
         if (!config_.moments)
             throw std::logic_error("AdamOptimizer::step: no moments are kept (AdamConfig::moments off) and no "
                                    "external step is set");
-        stepped_ = true;
         if (fused_step_iteration_ == iteration) {
             last_step_zeroed_gradients_ = true;
             return;

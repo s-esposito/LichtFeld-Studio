@@ -107,7 +107,7 @@ TEST_P(AdamWithoutMoments, GradientsGrowWithTheRowsAndNoMomentsAreKept) {
     EXPECT_NO_THROW(opt.reset_state_at_indices(ParamType::Means, std::vector<int64_t>{0, 1}));
     EXPECT_FALSE(opt.prepare_fastgs_fused_adam(1).enabled);
     EXPECT_THROW(opt.step(0), std::logic_error);
-    opt.set_external_step([](int) { return true; });
+    opt.set_external_step([](int) {});
     EXPECT_NO_THROW(opt.step(0));
     EXPECT_TRUE(opt.stepped());
 

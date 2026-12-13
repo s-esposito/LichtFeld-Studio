@@ -41,9 +41,9 @@ namespace lfs::training {
 
         // In place of Adam's update, from the gradients AdamOptimizer added up (it calls this only at the last view
         // of each update, so that a strategy refining at a multiple of the views per update changes the rows between
-        // two steps, with no gradient pending, as in optgs's PyTorch reference). Returns true; on a failure error()
-        // says why.
-        bool step(lfs::core::SplatData& model, AdamOptimizer& gradients);
+        // two steps, with no gradient pending, as in optgs's PyTorch reference). On a failure error() says why, and
+        // later calls do nothing.
+        void step(lfs::core::SplatData& model, AdamOptimizer& gradients);
 
         // The last failure, or empty. Training stops on one.
         const std::string& error() const { return error_; }

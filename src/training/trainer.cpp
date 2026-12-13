@@ -4654,9 +4654,8 @@ namespace lfs::training {
                                            "supported");
                 // Adam's update becomes optgs's: the strategy calls Adam's step as before, which calls optgs's at the
                 // last view of each update.
-                strategy_->get_optimizer().set_external_step([this](int) {
-                    return optgs_->step(strategy_->get_model(), strategy_->get_optimizer());
-                });
+                strategy_->get_optimizer().set_external_step(
+                    [this](int) { optgs_->step(strategy_->get_model(), strategy_->get_optimizer()); });
                 if (!strategy_->set_row_map(&optgs_->row_map()))
                     return std::unexpected(std::format("optgs optimizer: the {} strategy cannot record its changes "
                                                        "of the Gaussians",

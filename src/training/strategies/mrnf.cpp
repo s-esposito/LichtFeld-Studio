@@ -264,7 +264,7 @@ namespace lfs::training {
             // Joint codec: zero packed moment rows via optimizer GPU path (uint8
             // index_put_ is not supported). Grad zero still runs below for non-SH.
             // Without moments (optgs) the reset is a no-op and the swizzled shN grad is zeroed the same way.
-            if (state->is_joint() || !optimizer.keeps_moments()) {
+            if (optimizer.resets_rows_individually(*state)) {
                 optimizer.reset_state_at_indices(param_type, indices);
                 if (param_type == ParamType::ShN) {
                     const auto layout_rest = shN_layout_rest;

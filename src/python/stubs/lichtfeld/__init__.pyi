@@ -2206,6 +2206,12 @@ class OptimizationParams:
     def prop_info(self, prop_id: str) -> dict:
         """Get metadata for a property"""
 
+    def optgs_conflicts(self) -> dict:
+        """The settings the optgs optimizer cannot run with, as {property: value that resolves it}"""
+
+    def optgs_settings(self) -> dict:
+        """The settings optgs's model was trained for that differ from these, as {property: value}"""
+
     def reset(self, prop_id: str) -> None:
         """Reset property to default value"""
 

@@ -18,7 +18,6 @@ namespace lfs::training {
     using lfs::core::DataType;
     using lfs::core::Device;
     using lfs::core::Tensor;
-    using lfs::core::TensorShape;
 
     static_assert(RowMap::Kept == optgs::ROW_KEPT && RowMap::Child == optgs::ROW_CHILD &&
                       RowMap::Fresh == optgs::ROW_FRESH && RowMap::New == optgs::ROW_NEW,
@@ -109,13 +108,12 @@ namespace lfs::training {
             model_->library()->api().session_free(session_);
     }
 
-    bool OptgsOptimizer::step(lfs::core::SplatData& model, AdamOptimizer& gradients) {
+    void OptgsOptimizer::step(lfs::core::SplatData& model, AdamOptimizer& gradients) {
         if (!error_.empty())
-            return true;
+            return;
         error_ = run_step(model, gradients);
         if (!error_.empty())
             LOG_ERROR("{}", error_);
-        return true;
     }
 
     std::string OptgsOptimizer::run_step(lfs::core::SplatData& model, AdamOptimizer& gradients) {
@@ -215,12 +213,9 @@ namespace lfs::training {
             sh_value::scatter_canonical_into_shN(model, all, sh_scratch_);
 
         // With RunParams::all_rows optgs steps every row, soft-deleted ones too. A deleted row stays dead by its zero
-        // rotation until a strategy reuses it: keep it zero.
-        if (model.has_deleted_mask()) {
-            const Tensor deleted = model.deleted().slice(0, 0, n).nonzero().squeeze(-1);
-            if (deleted.numel() > 0)
-                model.rotation_raw().index_put_(deleted, Tensor::zeros(TensorShape({deleted.numel(), 4u}), Device::CUDA));
-        }
+        // rotation until a strategy reuses it: keep it zero (a masked fill, with no sync).
+        if (model.has_deleted_mask())
+            model.rotation_raw().slice(0, 0, n).masked_fill_(model.deleted().slice(0, 0, n).unsqueeze(1), 0.0f);
         return {};
     }
 
