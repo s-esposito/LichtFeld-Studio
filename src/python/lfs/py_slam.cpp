@@ -1,13 +1,16 @@
 /* SPDX-FileCopyrightText: 2026 LichtFeld Studio Authors
  * SPDX-License-Identifier: GPL-3.0-or-later */
 #include "py_slam.hpp"
+#include "core/event_bridge/localization_manager.hpp"
 #include "py_slam_playback.hpp"
 #include "py_slam_scene.hpp"
 #include "py_tensor.hpp"
 #include "python/python_runtime.hpp"
 #include "visualizer/core/parameter_manager.hpp"
 #include "visualizer/scene/scene_manager.hpp"
+#include <chrono>
 #include <cmath>
+#include <core/native_fs.hpp>
 #include <core/path_utils.hpp>
 #include <core/slam_capture_path.hpp>
 #include <core/user_paths.hpp>
@@ -22,6 +25,63 @@
 
 namespace lfs::python {
     namespace {
+        uint64_t slamSceneEpoch() {
+            const auto* scene = get_application_scene();
+            return scene ? scene->replacementEpoch() : 0;
+        }
+
+        std::filesystem::path validateSlamWorkDirectory(const std::string& value) {
+            const auto root = core::utf8_to_path(value);
+            std::error_code error;
+            if (!root.is_absolute() || !core::native_fs::is_directory(root, error))
+                throw std::runtime_error(LOCF("capture.err_slam_work_directory", value));
+            return root;
+        }
+
+        struct PreparedSlamHandoff {
+            std::optional<slam::Session::InMemoryDatasetResult> dataset;
+            std::filesystem::path owned_cache;
+            bool handed_to_scene = false;
+
+            ~PreparedSlamHandoff() {
+                dataset.reset();
+                if (!handed_to_scene && !owned_cache.empty()) {
+                    std::error_code error;
+                    core::native_fs::remove_all(owned_cache, error);
+                }
+            }
+        };
+
+        nb::dict applySlamHandoff(slam::Session::InMemoryDatasetResult built, bool* storage_adopted = nullptr) {
+            auto* sm = get_scene_manager();
+            if (!sm)
+                throw std::runtime_error("No active SceneManager available for in-memory SLAM handoff");
+            core::param::TrainingParameters train_params;
+            if (auto* pm = get_parameter_manager()) {
+                auto& active = pm->getActiveParams();
+                if (built.mask_count > 0 && active.mask_mode == core::param::MaskMode::None) {
+                    active.mask_mode = core::param::MaskMode::Ignore;
+                }
+                train_params.optimization = active;
+            } else if (built.mask_count > 0) {
+                train_params.optimization.mask_mode = core::param::MaskMode::Ignore;
+            }
+            train_params.dataset.data_path = built.staging_root;
+            train_params.dataset.min_track_length = 0;
+            if (auto applied = sm->applyLoadedDataset(
+                    built.staging_root, train_params, std::move(built.load_result), storage_adopted);
+                !applied) {
+                throw std::runtime_error(applied.error());
+            }
+            nb::dict out;
+            out["cameras"] = built.camera_count;
+            out["points"] = built.point_count;
+            out["masks"] = built.mask_count;
+            out["staging_root"] = core::path_to_utf8(built.staging_root);
+            out["in_memory"] = true;
+            return out;
+        }
+
         nb::list covisibilityToPython(const std::vector<slam::CovisibilityKeyframe>& rows) {
             nb::list result;
             for (const auto& row : rows) {
@@ -100,6 +160,8 @@ namespace lfs::python {
     } // namespace
 
     void register_slam(nb::module_& module) {
+        module.def("_scene_epoch", &slamSceneEpoch);
+        module.def("_validate_work_directory", [](const std::string& path) { (void)validateSlamWorkDirectory(path); }, nb::arg("path"));
         module.attr("MOGE_PRODUCTION_TOKENS") = lfs::core::nn::models::kMogeProductionTokens;
         module.def(
             "inspect_recording",
@@ -236,7 +298,8 @@ namespace lfs::python {
                    double bulk_publish_interval,
                    int parallel_submap_workers,
                    bool auto_order_clips,
-                   bool auto_dynamic_mask) {
+                   bool auto_dynamic_mask,
+                   const std::string& work_directory) {
                     if (!std::isfinite(final_sparse_ba_budget_seconds) || final_sparse_ba_budget_seconds < 0)
                         throw std::invalid_argument(
                             "final_sparse_ba_budget_seconds must be finite and nonnegative (0 disables final sparse BA)");
@@ -329,10 +392,19 @@ namespace lfs::python {
                     options.capture_masks = std::move(capture_masks);
                     options.on_update = [] { request_redraw(); };
 
-                    const auto paths = core::UserPaths::resolve();
-                    if (!paths)
-                        throw std::runtime_error("Cannot resolve camera image storage");
-                    options.camera_image_directory = paths->dataDir() / "slam" / core::generate_uuid_v4().to_string();
+                    const auto run_id = core::generate_uuid_v4().to_string();
+                    if (work_directory.empty()) {
+                        const auto paths = core::UserPaths::resolve();
+                        if (!paths)
+                            throw std::runtime_error("Cannot resolve camera image storage");
+                        options.camera_image_directory = paths->dataDir() / "slam" / run_id;
+                    } else {
+                        const auto root = validateSlamWorkDirectory(work_directory);
+                        // Capture discovery skips dot-prefixed directories. The chosen root
+                        // may itself contain the source image sequence.
+                        options.work_directory = root / (".lfs-slam-" + run_id);
+                        options.camera_image_directory = options.work_directory / "images";
+                    }
                     if (depth_detail && !no_dense)
                         options.depth_weights = lfs::core::nn::models::defaultMogeWeightsPath();
 
@@ -381,7 +453,8 @@ namespace lfs::python {
                 nb::arg("bulk_publish_interval") = 0.2,
                 nb::arg("parallel_submap_workers") = 0,
                 nb::arg("auto_order_clips") = true,
-                nb::arg("auto_dynamic_mask") = false)
+                nb::arg("auto_dynamic_mask") = false,
+                nb::arg("work_directory") = "")
             .def("gravity_alignment", [](const slam::Session& session) {
                 const auto snapshot = session.snapshot();
                 const auto& g = snapshot->gravity_alignment;
@@ -431,18 +504,30 @@ namespace lfs::python {
                         ids.append(id);
                     out["selected_camera_ids"] = std::move(ids);
                     return out; }, nb::arg("sharp_only") = true, nb::arg("min_sharpness_ratio") = 0.80f, nb::arg("spatial_select") = true, nb::arg("max_overlap_pct") = 70.0f, nb::arg("target_max_frames") = size_t(0), nb::arg("default_export_fps") = 6.0f, nb::arg("use_tracked_trajectory") = true, "Propose sharp, spatially distinct frames post-hoc for 3DGS dataset creation (defaults to ~6 fps Auto target, capped at 300).")
-            .def("export_colmap", [](const slam::Session& session, const std::string& output_dir, size_t max_points, const std::optional<nb::dict>& frame_selection, const bool binary, const bool undistort) {
+            .def("export_colmap", [](const slam::Session& session, const std::string& output_dir, size_t max_points, const std::optional<nb::dict>& frame_selection, const bool binary, const bool undistort, const std::optional<nb::callable>& progress) {
                     const auto path = core::utf8_to_path(output_dir);
                     const auto sel = parseFrameSelection(frame_selection);
+                    slam::DatasetExportOptions options{.binary = binary, .undistort = undistort};
+                    if (progress) {
+                        options.progress = [&, last_phase = std::optional<slam::DatasetExportPhase>{},
+                                            last_update = std::chrono::steady_clock::time_point{}](
+                                               slam::DatasetExportPhase phase, size_t done, size_t total) mutable {
+                            const auto now = std::chrono::steady_clock::now();
+                            if (phase == last_phase && done != total &&
+                                now - last_update < std::chrono::milliseconds(100))
+                                return;
+                            last_phase = phase;
+                            last_update = now;
+                            nb::gil_scoped_acquire acquire;
+                            (*progress)(static_cast<int>(phase), done, total);
+                        };
+                    }
                     {
                         nb::gil_scoped_release release;
-                        session.exportColmap(path, max_points, sel, {.binary = binary, .undistort = undistort});
+                        session.exportColmap(path, max_points, sel, options);
                     }
-                    return core::path_to_utf8(path); }, nb::arg("output_dir"), nb::arg("max_points") = size_t(4000000), nb::arg("frame_selection") = nb::none(), nb::kw_only(), nb::arg("binary") = true, nb::arg("undistort") = false, "Export a COLMAP dataset with optional image and mask undistortion.")
+                    return core::path_to_utf8(path); }, nb::arg("output_dir"), nb::arg("max_points") = size_t(4000000), nb::arg("frame_selection") = nb::none(), nb::kw_only(), nb::arg("binary") = true, nb::arg("undistort") = false, nb::arg("progress") = nb::none(), "Export a COLMAP dataset with optional image and mask undistortion and progress(phase, completed, total). Phases: 0 preparation, 1 images, 2 masks, 3 undistortion, 4 sparse model.")
             .def("handoff_to_scene", [](const slam::Session& session, const std::string& image_cache_dir, const size_t max_points, const std::optional<nb::dict>& frame_selection) {
-                    auto* sm = get_scene_manager();
-                    if (!sm)
-                        throw std::runtime_error("No active SceneManager available for in-memory SLAM handoff");
                     const auto cache_path = image_cache_dir.empty()
                                                 ? std::filesystem::path{}
                                                 : core::utf8_to_path(image_cache_dir);
@@ -452,30 +537,31 @@ namespace lfs::python {
                         nb::gil_scoped_release release;
                         built = session.buildInMemoryDataset(cache_path, max_points, sel);
                     }
-                    core::param::TrainingParameters train_params;
-                    if (auto* pm = get_parameter_manager()) {
-                        auto& active = pm->getActiveParams();
-                        if (built.mask_count > 0 && active.mask_mode == core::param::MaskMode::None) {
-                            active.mask_mode = core::param::MaskMode::Ignore;
-                        }
-                        train_params.optimization = active;
-                    } else if (built.mask_count > 0) {
-                        train_params.optimization.mask_mode = core::param::MaskMode::Ignore;
+                    return applySlamHandoff(std::move(built)); }, nb::arg("image_cache_dir") = "", nb::arg("max_points") = size_t(0), nb::arg("frame_selection") = nb::none(), "Zero-copy in-memory SLAM -> 3DGS scene handoff skipping disk COLMAP round-trip.")
+            .def("_prepare_handoff", [](const slam::Session& session, const std::optional<nb::dict>& frame_selection, uint64_t scene_generation) {
+                    const auto selection = parseFrameSelection(frame_selection);
+                    auto prepared = std::make_shared<PreparedSlamHandoff>();
+                    {
+                        nb::gil_scoped_release release;
+                        auto cache = core::native_fs::temp_directory_path() /
+                                     ("lichtfeld_slam_handoff_" + core::generate_uuid_v4().to_string());
+                        if (!core::native_fs::create_directory(cache))
+                            throw std::runtime_error("Could not reserve the SLAM handoff cache");
+                        prepared->owned_cache = std::move(cache);
+                        prepared->dataset.emplace(session.buildInMemoryDataset(prepared->owned_cache, 0, selection));
                     }
-                    train_params.dataset.data_path = built.staging_root;
-                    train_params.dataset.min_track_length = 0;
-                    if (auto applied = sm->applyLoadedDataset(
-                            built.staging_root, train_params, std::move(built.load_result));
-                        !applied) {
-                        throw std::runtime_error(applied.error());
-                    }
-                    nb::dict out;
-                    out["cameras"] = built.camera_count;
-                    out["points"] = built.point_count;
-                    out["masks"] = built.mask_count;
-                    out["staging_root"] = core::path_to_utf8(built.staging_root);
-                    out["in_memory"] = true;
-                    return out; }, nb::arg("image_cache_dir") = "", nb::arg("max_points") = size_t(0), nb::arg("frame_selection") = nb::none(), "Zero-copy in-memory SLAM -> 3DGS scene handoff skipping disk COLMAP round-trip.")
+                    return nb::cpp_function([prepared, scene_generation]() -> nb::object {
+                        if (slamSceneEpoch() != scene_generation)
+                            return nb::none();
+                        if (!prepared->dataset)
+                            throw std::runtime_error("SLAM handoff already consumed");
+                        auto built = std::move(*prepared->dataset);
+                        prepared->dataset.reset();
+                        auto* storage_adopted = built.staging_root == prepared->owned_cache
+                                                    ? &prepared->handed_to_scene
+                                                    : nullptr;
+                        return applySlamHandoff(std::move(built), storage_adopted);
+                    }); }, nb::arg("frame_selection"), nb::arg("scene_generation"))
             .def("trajectory", [](const slam::Session& session) {
                     nb::list result;
                     for (const auto& camera : session.snapshot()->trajectorySamples()) {

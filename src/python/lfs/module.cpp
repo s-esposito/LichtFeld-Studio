@@ -2774,14 +2774,19 @@ NB_MODULE(lichtfeld, m) {
         "Request cancellation. Returns true only when a running job accepted the request.");
 
     m.def(
-        "remove_node", [](const std::string& name, bool keep_children) {
-            if (auto* scene = get_scene_internal()) {
-                if (const auto* node = scene->getNode(name)) {
-                    lfs::core::events::cmd::RemoveNodeById{.node_id = node->id, .keep_children = keep_children}.emit();
-                    return;
+        "remove_node", [](std::string name, bool keep_children) {
+            if (lfs::event::DetachedScope::active())
+                return;
+            nb::gil_scoped_release release;
+            emit_project_cmd_marshaled("python.remove_node", [name = std::move(name), keep_children] {
+                if (auto* scene = get_scene_internal()) {
+                    if (const auto* node = scene->getNode(name)) {
+                        lfs::core::events::cmd::RemoveNodeById{.node_id = node->id, .keep_children = keep_children}.emit();
+                        return;
+                    }
                 }
-            }
-            lfs::core::events::cmd::RemovePLY{.name = name, .keep_children = keep_children}.emit();
+                lfs::core::events::cmd::RemovePLY{.name = name, .keep_children = keep_children}.emit();
+            });
         },
         nb::arg("name"), nb::arg("keep_children") = false, "Remove a scene node by name");
 

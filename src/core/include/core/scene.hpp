@@ -480,7 +480,10 @@ namespace lfs::core {
         void removeKeyframeNodes();
         [[nodiscard]] bool reparent(NodeId node, NodeId new_parent);
         [[nodiscard]] bool moveNode(NodeId node, NodeId new_parent, int index);
-        [[nodiscard]] std::string duplicateNode(const std::string& name);
+        // Numbered sequences require the caller's node map to attach their playback source.
+        [[nodiscard]] std::string duplicateNode(const std::string& name,
+                                                std::unordered_map<NodeId, NodeId>* duplicated_nodes = nullptr,
+                                                const std::unordered_set<NodeId>& streamed_frames = {});
         [[nodiscard]] std::string mergeGroup(NodeId group_id);
         [[nodiscard]] std::string mergeGroup(std::string group_name);
         [[nodiscard]] const glm::mat4& getWorldTransform(NodeId node) const;
@@ -677,6 +680,9 @@ namespace lfs::core {
 
         [[nodiscard]] std::shared_ptr<lfs::core::Tensor> getVisibleSelectionIndices() const;
         [[nodiscard]] std::shared_ptr<lfs::core::Tensor> getVisibleSelectionMask() const;
+        // UI-thread identity of the installed node graph.
+        [[nodiscard]] uint64_t replacementEpoch() const noexcept { return collision_scene_epoch_; }
+
         [[nodiscard]] uint64_t renderGeneration() const noexcept {
             return render_generation_.load(std::memory_order_acquire);
         }
@@ -695,6 +701,7 @@ namespace lfs::core {
         enum class MergeStorageMode {
             Clone,
             BorrowSingleIdentity,
+            CloneGroupPlayback,
         };
 
         [[nodiscard]] static std::unique_ptr<lfs::core::SplatData> mergeSplatsWithTransforms(

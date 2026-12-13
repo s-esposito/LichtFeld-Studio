@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from test_api_camera_project_runtime import _editor
 from test_render_capture_camera import _capture
 from test_render_on_demand_idle import _tool
 from runtime_test_app import isolated_app
@@ -59,6 +60,47 @@ def _difference(first, second):
 
     assert first.size == second.size
     return max(ImageStat.Stat(ImageChops.difference(first, second)).mean)
+
+
+def test_standalone_ppisp_resets_manual_color_in_free_view(tmp_path):
+    from PIL import Image
+
+    model = tmp_path / "translucent.ply"
+    _splat_fixture(model)
+    # One physical camera, one frame, no controller. Free views use neutral
+    # per-frame colour and exposure unless the viewer overrides them.
+    payload = struct.pack("<8I", 0x50505349, 2, 1, 1, 0, 0, 0, 0)
+    payload += struct.pack("<4I", 0x4C465049, 1, 1, 1)
+    for count in (1, 15, 8, 12):
+        payload += struct.pack("<IIBBH4xQQ", 0x4C465354, 1, 0, 0, 1, count, count)
+        payload += bytes(4 * count)
+    model.with_suffix(".ppisp").write_bytes(payload)
+
+    with isolated_app(tmp_path) as endpoint:
+        _tool(endpoint, "scene_load_ply", {"path": str(model)})
+        job = _tool(endpoint, "runtime_job_wait", {"job_id": "import.dataset", "timeout_ms": 60000})
+        assert job["success"], job
+        _editor(endpoint, """import lichtfeld as lf
+s = lf.get_render_settings()
+s.apply_appearance_correction = True
+lf.set_camera((0, 0, 3), (0, 0, 0))
+""")
+
+        def export(name, mode, temperature=0.0, exposure=0.0):
+            path = tmp_path / f"{name}.png"
+            _editor(endpoint, f"""s.ppisp_mode = {mode}
+s.ppisp_wb_temperature = {temperature}
+s.ppisp_exposure = {exposure}
+lf.export_viewport_image({str(path)!r}, width=320, height=240, include_provenance=False)
+""")
+            with Image.open(path) as image:
+                return image.convert("RGB")
+
+        manual, auto = 0, 1
+        neutral = export("neutral", auto)
+        assert _difference(neutral, export("darker", manual, exposure=-1.0)) > 0.1
+        assert _difference(neutral, export("warmer", manual, temperature=0.5)) > 0.1
+        assert _difference(neutral, export("reset", auto)) == 0
 
 
 def _hdr(path, pixel):

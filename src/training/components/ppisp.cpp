@@ -421,8 +421,6 @@ namespace lfs::training {
         crf_exp_avg_sq_ = lfs::core::Tensor::zeros({crf_size}, lfs::core::Device::CUDA);
         crf_grad_ = lfs::core::Tensor::zeros({crf_size}, lfs::core::Device::CUDA);
 
-        override_exposure_ = lfs::core::Tensor::zeros({1}, lfs::core::Device::CUDA);
-        override_color_ = lfs::core::Tensor::zeros({8}, lfs::core::Device::CUDA);
         vig_reg_loss_ = lfs::core::Tensor::zeros({1}, lfs::core::Device::CUDA);
         exposure_steps_ = lfs::core::Tensor::zeros(
             {static_cast<size_t>(num_frames_)}, lfs::core::Device::CUDA, lfs::core::DataType::Int32);
@@ -443,10 +441,14 @@ namespace lfs::training {
                                             color_params_.ptr<float>(), crf_params_.ptr<float>(), num_cameras_,
                                             num_frames_, nullptr);
 
-        init_color_pinv_block_diag();
+        init_runtime_tensors();
     }
 
-    void PPISP::init_color_pinv_block_diag() {
+    void PPISP::init_runtime_tensors() {
+        override_exposure_ = lfs::core::Tensor::zeros({1}, lfs::core::Device::CUDA);
+        override_color_ = lfs::core::Tensor::zeros({8}, lfs::core::Device::CUDA);
+        identity_color_ = lfs::core::Tensor::zeros({8}, lfs::core::Device::CUDA);
+
         // ZCA pinv block-diagonal matrix for color mean regularization
         // 8x8 block-diagonal: [Blue 2x2, Red 2x2, Green 2x2, Neutral 2x2]
         // From Python: _COLOR_PINV_BLOCK_DIAG
@@ -539,7 +541,7 @@ namespace lfs::training {
         const int camera_idx = translate_camera(camera_id);
         const float clamped = std::clamp(exposure_ev, -16.0f, 16.0f); // PPISP_MIN/MAX_EXPOSURE_EV
         override_exposure_.fill_(clamped);
-        return apply_forward(rgb, camera_idx, 0, override_exposure_.ptr<float>(), override_color_.ptr<float>(), 1,
+        return apply_forward(rgb, camera_idx, 0, override_exposure_.ptr<float>(), identity_color_.ptr<float>(), 1,
                              region);
     }
 
@@ -1847,7 +1849,7 @@ namespace lfs::training {
         ctrl_bwd_rgb_h_ = 0;
         ctrl_bwd_rgb_w_ = 0;
 
-        init_color_pinv_block_diag();
+        init_runtime_tensors();
         finalized_ = true;
     }
 
@@ -1868,6 +1870,10 @@ namespace lfs::training {
         std::swap(crf_exp_avg_, loaded.crf_exp_avg_);
         std::swap(crf_exp_avg_sq_, loaded.crf_exp_avg_sq_);
         std::swap(crf_grad_, loaded.crf_grad_);
+        std::swap(override_exposure_, loaded.override_exposure_);
+        std::swap(override_color_, loaded.override_color_);
+        std::swap(identity_color_, loaded.identity_color_);
+        std::swap(color_pinv_block_diag_, loaded.color_pinv_block_diag_);
         std::swap(ctrl_bwd_exposure_, loaded.ctrl_bwd_exposure_);
         std::swap(ctrl_bwd_color_, loaded.ctrl_bwd_color_);
         std::swap(ctrl_bwd_vignetting_, loaded.ctrl_bwd_vignetting_);
@@ -1949,7 +1955,7 @@ namespace lfs::training {
             uid_to_frame_idx_[i] = i;
             uid_to_camera_id_[i] = 0;
         }
-        init_color_pinv_block_diag();
+        init_runtime_tensors();
         if (!vig_reg_loss_.is_valid()) {
             vig_reg_loss_ = lfs::core::Tensor::zeros({1}, lfs::core::Device::CUDA);
         }

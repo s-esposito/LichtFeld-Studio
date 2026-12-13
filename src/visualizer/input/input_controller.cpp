@@ -185,7 +185,8 @@ namespace lfs::vis {
                   modal_id == op::to_string(op::BuiltinOp::ScaleDistancePickPoint)) &&
                  isAlignModalAction(action)) ||
                 (modal_id == op::to_string(op::BuiltinOp::ModelAlignment) &&
-                 (action == input::Action::UNDO || action == input::Action::REDO)) ||
+                 (action == input::Action::UNDO || action == input::Action::REDO ||
+                  action == input::Action::ALIGN_PREVIOUS_PAIR || action == input::Action::ALIGN_NEXT_PAIR)) ||
                 (modal_id == op::to_string(op::BuiltinOp::ModelAlignment) &&
                  op::ModelAlignmentOperator::blocksSceneAction(action));
             if (!accepted) {
@@ -979,11 +980,10 @@ namespace lfs::vis {
 
         constexpr float SPLITTER_HIT_HALF_WIDTH = 12.0f;
         const float content_left = viewport_bounds_.x + content_bounds.x;
-        const float content_top = viewport_bounds_.y + content_bounds.y;
         return x >= content_left &&
                x < content_left + content_bounds.width &&
-               y >= content_top &&
-               y < content_top + content_bounds.height &&
+               y >= viewport_bounds_.y &&
+               y < viewport_bounds_.y + viewport_bounds_.height &&
                std::abs(x - *cached_split_divider_screen_x_) < SPLITTER_HIT_HALF_WIDTH;
     }
 
@@ -2215,13 +2215,24 @@ namespace lfs::vis {
         input::mouseStateInPixels(window_, &mx_f, &my_f);
         double mx = mx_f, my = my_f;
         const bool over_gui_hover = isPointerOverUiHover(mx, my);
+        const bool pair_cycle = bound_action == input::Action::ALIGN_PREVIOUS_PAIR ||
+                                bound_action == input::Action::ALIGN_NEXT_PAIR;
+        const auto* alignment = pair_cycle ? op::modelAlignmentSession() : nullptr;
+        if (pair_cycle) {
+            if (action == input::ACTION_PRESS && !over_gui_hover && !gui_keyboard_focus &&
+                alignment && !alignment->preview && dispatchActionToModal(bound_action, mods, mx, my)) {
+                return;
+            }
+            bound_action = bindings_.getActionForShortcut(input::ToolMode::GLOBAL, physical_key, logical_key, mods,
+                                                          printed_punctuation, shift_needed_for_printed_key,
+                                                          &binding_repeats);
+        }
         const auto modal_action =
             isPolygonModalActive()
                 ? bindings_.getActionForShortcut(input::ToolMode::SELECTION, physical_key, logical_key, mods,
                                                  printed_punctuation, shift_needed_for_printed_key, nullptr)
                 : bound_action;
-        if (action == input::ACTION_PRESS &&
-            dispatchActionToModal(modal_action, mods, mx, my)) {
+        if (action == input::ACTION_PRESS && dispatchActionToModal(modal_action, mods, mx, my)) {
             return;
         }
         if (dispatchKeyToModals(logical_key, scancode, action, mods, mx, my, over_gui_hover)) {

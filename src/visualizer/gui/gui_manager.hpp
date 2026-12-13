@@ -55,6 +55,10 @@
 
 struct SDL_Cursor;
 
+namespace lfs::vis::op {
+    class ModelAlignmentTest;
+}
+
 namespace lfs::vis {
     class OrthographicZoomTest;
     class WindowInputDispatchTest;
@@ -274,6 +278,7 @@ namespace lfs::vis {
             std::string import_render_error_;
             std::unique_ptr<VulkanImportErrorScope> import_error_capture_;
             friend class lfs::vis::WindowInputDispatchTest;
+            friend class lfs::vis::op::ModelAlignmentTest;
             friend class lfs::vis::SidebarInputDispatchTest;
             friend class lfs::vis::SequencerFrameDemandTest_PropagatesPlaybackStreamAndPreviewDemand_Test;
             friend class lfs::vis::VisualizerImplResetTest_RecoveryDeclineKeepsSidecarSuppressesRepeatAndExplicitSaveDeletesIt_Test;
@@ -552,6 +557,8 @@ namespace lfs::vis {
             float last_ui_layout_scene_ratio_ = -1.0f;
             float last_ui_layout_python_console_w_ = -1.0f;
             float last_ui_layout_bottom_dock_h_ = -1.0f;
+            bool last_ui_layout_extend_left_ = false;
+            bool last_ui_layout_extend_right_ = false;
             float last_ui_layout_left_dock_w_ = -1.0f;
             bool last_ui_layout_left_collapsed_ = false;
             bool last_ui_layout_right_rendered_ = false;

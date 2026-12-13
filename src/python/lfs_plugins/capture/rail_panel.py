@@ -89,9 +89,9 @@ class CaptureRailPanel(Panel):
         b("ready", lambda: st().status[1] == "done" and not st().loading)
         for n in range(1, 6):
             idx = str(n)
-            b("open" + idx, lambda n=n: st().stage == n and st().status[n] != "locked")
+            b("open" + idx, lambda n=n: st().stage == n and not st().capture_stage_locked(n))
             b("done" + idx, lambda n=n: st().status[n] == "done")
-            b("locked" + idx, lambda n=n: st().status[n] == "locked")
+            b("locked" + idx, lambda n=n: st().capture_stage_locked(n))
             b("ready" + idx, lambda n=n: st().status[n] == "ready")
         b("busy1", lambda: st().loading)
         b("error1", lambda: st().status[1] == "error")
@@ -144,7 +144,12 @@ class CaptureRailPanel(Panel):
         model.bind("slam_fps", lambda: st().slam_fps, lambda v: st().set_slam_fps(float(v)))
         b("slam_fps_text", lambda: f"{int(round(st().slam_fps))} fps")
         b("slam_started", lambda: st().slam_phase != "ready")
-        b("slam_running", lambda: st().slam_phase in ("starting", "running", "finishing"))
+        b("slam_running", lambda: st().slam_in_progress())
+        b("can_pause_slam", lambda: st().can_pause_slam())
+        b("can_stop_slam", lambda: st().can_stop_slam())
+        b("slam_work_directory", lambda: st().slam_work_directory() if st().stage == 4 else "")
+        b("slam_work_directory_overridden", lambda: bool(st().slam_work_directory_override))
+        b("can_start_slam", lambda: st().can_start_slam())
         for i in range(4):
             b(f"step{i}_on", lambda i=i: st().slam_phase not in ("done", "ready") and (
                 st().slam_step_index() == i
@@ -199,6 +204,7 @@ class CaptureRailPanel(Panel):
         b("proposal_text", self._proposal_text)
         b("handoff_busy", lambda: st().handoff_phase in ("exporting", "loading", "settling"))
         b("handoff_progress", self._handoff_progress)
+        b("export_in_progress", lambda: st().handoff_phase == "exporting")
         b("dataset_exporting", lambda: st().dataset_export_only and st().handoff_phase == "exporting")
         model.bind("dataset_export_format", lambda: st().dataset_export_format,
                    lambda v: setattr(st(), "dataset_export_format", "txt" if v == "txt" else "bin"))
@@ -235,6 +241,8 @@ class CaptureRailPanel(Panel):
             "reset_range": lambda: st().reset_range(),
             "accept_suggestion": lambda: st().accept_suggestion(),
             "restore_span": lambda: st().restore_excluded(),
+            "browse_slam_work_directory": lambda: st().choose_slam_work_directory(),
+            "reset_slam_work_directory": lambda: st().choose_slam_work_directory(reset=True),
             "start_slam": lambda: st().start_slam(),
             "pause_slam": lambda: st().pause_slam(),
             "stop_slam": lambda: st().stop_slam(),
@@ -798,6 +806,8 @@ class CaptureRailPanel(Panel):
     @staticmethod
     def _slam_msg() -> str:
         s = controller_mod.get()
+        if s.slam_stopping():
+            return lf.ui.tr("runtime.task_cancelling")
         if s.slam_phase == "done":
             return _fmt_ba(str(s.snap.get("final_ba_status") or "Finished"))
         if str(s.snap.get("state", "")).lower() in ("draining depth", "adding depth"):
@@ -903,15 +913,22 @@ class CaptureRailPanel(Panel):
     @staticmethod
     def _handoff_progress() -> str:
         s = controller_mod.get()
-        return {"exporting": "0.35", "loading": "0.70", "settling": "0.90"}.get(s.handoff_phase, "0")
+        return {"loading": "0.70", "settling": "0.90"}.get(s.handoff_phase, "0")
 
     @staticmethod
     def _handoff_text() -> str:
         s = controller_mod.get()
         if s.handoff_phase == "exporting":
-            if s.dataset_export_only:
-                return lf.ui.tr("capture.dataset_exporting")
-            return "Writing COLMAP dataset & unified masks…"
+            phase, completed, total = getattr(s, "_shown_export_progress", None) or (0, 0, 0)
+            phases = (
+                "runtime.export_preparing_data",
+                "capture.dataset_exporting",
+                "capture.stage_mask",
+                "capture.dataset_export_undistort",
+                "runtime.export_writing_colmap",
+            )
+            label = lf.ui.tr(phases[phase] if 0 <= phase < len(phases) else phases[0])
+            return f"{label} · {completed:,} / {total:,}" if total else label
         if s.handoff_phase == "loading":
             return "Loading dataset & enabling Mask Mode…"
         if s.handoff_phase == "settling":

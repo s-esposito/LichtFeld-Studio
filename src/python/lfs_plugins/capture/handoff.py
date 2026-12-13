@@ -18,6 +18,7 @@ from typing import Any
 
 import lichtfeld as lf
 
+from . import preferences as capture_prefs
 from .camera_director import _capture_dataset_location, _work_root
 
 SLAM_STEPS = (
@@ -32,18 +33,43 @@ PREVIEW_NODE = "Capture preview"
 PATH_NODE = "Capture path"
 TRAIN_ITERATIONS = 30000
 
-DOCK_HEIGHT_RANGE = 260.0
-DOCK_HEIGHT_MATCH = 290.0
-
 
 class SlamHandoffMixin:
     """Mixin providing Stage 4 live SLAM monitoring and Stage 5 training handoff for CaptureController."""
 
     # ------------------------------------------------------------------ Stage 4: SLAM
-    def start_slam(self) -> None:
-        if self.session is not None and self.snap.get("running"):
+    def slam_stopping(self) -> bool:
+        return self.slam_stop_future is not None and not self.slam_stop_future.done()
+
+    def slam_in_progress(self) -> bool:
+        return self.slam_phase in ("starting", "running", "finishing") or self.slam_stopping()
+
+    def can_pause_slam(self) -> bool:
+        return self.session is not None and self.slam_phase == "running" and self.slam_stop_future is None
+
+    def can_stop_slam(self) -> bool:
+        return self.session is not None and self.slam_in_progress() and self.slam_stop_future is None
+
+    def can_start_slam(self) -> bool:
+        return (not self.slam_in_progress() and self.slam_phase == "ready"
+                and not self.loading and self.source is not None
+                and self._people_range is None and self.handoff_phase != "exporting")
+
+    def slam_work_directory(self) -> str:
+        return self.slam_work_directory_override or capture_prefs.slam_work_directory()
+
+    def choose_slam_work_directory(self, reset: bool = False) -> None:
+        if not self.can_start_slam():
             return
-        if self.loading or self.source is None or self._people_range is not None or self.handoff_phase == "exporting":
+        path = "" if reset else lf.ui.open_folder_dialog(
+            lf.ui.tr("capture.slam_work_directory"), self.slam_work_directory(),
+        )
+        if reset or path:
+            self.slam_work_directory_override = path
+            self.touch()
+
+    def start_slam(self) -> None:
+        if not self.can_start_slam():
             return
         if self._project_blocks_capture():
             self.error = lf.ui.tr("capture.err_slam_prepared_project_open")
@@ -63,6 +89,38 @@ class SlamHandoffMixin:
                 self.error = lf.ui.tr("capture.err_slam_empty_range")
                 self.touch()
                 return
+        work_directory = self.slam_work_directory()
+        mask_spec = self.build_mask_spec()
+        session = lf.slam.Session()
+        vpaths = list(getattr(self, "video_paths", []) or [])
+        calib_path = str(getattr(self, "calibration_path", "") or "")
+        slam_target = self.resolved_slam_path or self.capture_path
+        start_kwargs: dict[str, Any] = {
+            "fps": float(getattr(self, "slam_fps", 30.0) or 30.0),
+            "save_camera_images": True,
+            "capture_range": self.capture_range,
+            "capture_masks": mask_spec,
+            "bulk_publish_interval": SLAM_BULK_PUBLISH_INTERVAL_S,
+        }
+        if work_directory:
+            start_kwargs["work_directory"] = work_directory
+        if calib_path:
+            start_kwargs["calibration"] = calib_path
+        if len(vpaths) > 1:
+            start_kwargs["videos"] = vpaths
+            slam_target = vpaths[0]
+            if self._excluded_clips:
+                # The range and masks use Capture's original clip order.
+                start_kwargs["auto_order_clips"] = False
+            if start_time is not None:
+                start_kwargs["start_time"] = start_time
+        try:
+            if work_directory:
+                lf.slam._validate_work_directory(work_directory)
+        except Exception as error:
+            self.error = lf.ui.tr("capture.err_slam_start_failed").format(error=error)
+            self.touch()
+            return
         self._stop_timeline_transport()
         self.sam.close()
         self.error = ""
@@ -78,8 +136,14 @@ class SlamHandoffMixin:
                 if scene is not None and scene.get_node(name) is not None:
                     scene.remove_node(name)
             self.preview_cloud = False
-        mask_spec = self.build_mask_spec()
-        self.session = lf.slam.Session()
+        try:
+            session.start(slam_target, **start_kwargs)
+        except Exception as error:
+            self.error = lf.ui.tr("capture.err_slam_start_failed").format(error=error)
+            self.touch()
+            return
+        self.slam_stop_future = None
+        self.session = session
         self.publisher = lf.slam.ScenePublisher()
         try:
             self.publisher.set_color_mode(self.color_mode)
@@ -88,28 +152,8 @@ class SlamHandoffMixin:
         except Exception:
             pass
 
-        vpaths = list(getattr(self, "video_paths", []) or [])
-        calib_path = str(getattr(self, "calibration_path", "") or "")
-        slam_target = self.resolved_slam_path or self.capture_path
-        start_kwargs: dict[str, Any] = {
-            "fps": float(getattr(self, "slam_fps", 30.0) or 30.0),
-            "save_camera_images": True,
-            "capture_range": self.capture_range,
-            "capture_masks": mask_spec,
-            "bulk_publish_interval": SLAM_BULK_PUBLISH_INTERVAL_S,
-        }
-        if calib_path:
-            start_kwargs["calibration"] = calib_path
-        if len(vpaths) > 1:
-            start_kwargs["videos"] = vpaths
-            slam_target = vpaths[0]
-            if self._excluded_clips:
-                # The range and masks use Capture's original clip order.
-                start_kwargs["auto_order_clips"] = False
-            if start_time is not None:
-                start_kwargs["start_time"] = start_time
-        self.session.start(slam_target, **start_kwargs)
         self.slam_phase = "starting"
+        self.snap = {}
         self.frame_proposal = None
         self._proposal_future = None
         self.slam_t0 = time.monotonic()
@@ -144,13 +188,30 @@ class SlamHandoffMixin:
         self.touch()
 
     def pause_slam(self) -> None:
-        if self.session is not None and self.snap.get("running"):
-            self.session.pause(not self.snap.get("paused", False))
+        if not self.can_pause_slam():
+            return
+        state = self.session.snapshot()
+        if state and state.get("running"):
+            self.session.pause(not state.get("paused", False))
             self.touch()
 
     def stop_slam(self) -> None:
-        if self.session is not None and self.snap.get("running"):
-            self.pool.submit(self.session.stop)
+        if not self.can_stop_slam():
+            return
+        self.slam_stop_future = self.pool.submit(self.session.stop)
+        self.slam_stop_future.add_done_callback(lambda _future: lf.ui.request_redraw())
+        self.touch()
+
+    def _poll_slam_stop(self) -> bool:
+        future = self.slam_stop_future
+        if future is None or not future.done():
+            return False
+        self.slam_stop_future = None
+        try:
+            future.result()
+        except Exception as error:
+            self.error = str(error)
+        return True
 
     def set_color_mode(self, mode: str) -> None:
         if mode not in ("live_rgb", "rgb", "lidar"):
@@ -494,9 +555,6 @@ class SlamHandoffMixin:
                 lf.ui.set_panel_enabled("lfs.capture_timeline", True)
                 lf.ui.set_bottom_dock_collapsed(False)
                 lf.ui.activate_bottom_dock_tab("lfs.capture_timeline")
-                target_h = DOCK_HEIGHT_MATCH if self.timeline_mode == "match" else DOCK_HEIGHT_RANGE
-                lf.ui.set_bottom_dock_height(target_h, 180)
-                self._applied_dock_height = target_h
             else:
                 lf.ui.set_bottom_dock_collapsed(True)
         except Exception as error:
@@ -573,7 +631,7 @@ class SlamHandoffMixin:
     @staticmethod
     def _export_colmap_dataset(
         session, requested: Path, frame_sel, *, binary: bool, undistort: bool, cancel: Event | None = None,
-        allow_work_root: bool = False, exact_path: bool = False,
+        allow_work_root: bool = False, exact_path: bool = False, progress=None,
     ) -> str:
         if cancel is not None and cancel.is_set():
             raise CancelledError()
@@ -590,7 +648,8 @@ class SlamHandoffMixin:
             if exact_path and requested.exists():
                 raise FileExistsError(str(requested))
             staging = Path(temp)
-            session.export_colmap(str(staging), 4_000_000, frame_sel, binary=binary, undistort=undistort)
+            kwargs = {"progress": progress} if progress is not None else {}
+            session.export_colmap(str(staging), 4_000_000, frame_sel, binary=binary, undistort=undistort, **kwargs)
             for index in count(1):
                 if cancel is not None and cancel.is_set():
                     raise CancelledError()
@@ -617,12 +676,19 @@ class SlamHandoffMixin:
         allow_work_root: bool = False, exact_path: bool = False,
     ) -> None:
         cancel = Event()
+        progress_state = [None]
+
+        def report(phase, completed, total):
+            progress_state[0] = (phase, completed, total)
+
         future = self.pool.submit(
             self._export_colmap_dataset, self.session, target, frame_sel,
             binary=binary, undistort=undistort, cancel=cancel,
-            allow_work_root=allow_work_root, exact_path=exact_path,
+            allow_work_root=allow_work_root, exact_path=exact_path, progress=report,
         )
         self.dataset_export_cancel = cancel
+        self.dataset_export_progress = progress_state
+        self._shown_export_progress = None
         self.dataset_export_only = export_only
         self.handoff_phase = "exporting"
         self.status[5] = "running"
@@ -638,36 +704,22 @@ class SlamHandoffMixin:
         self.sam.close()
         self.error = ""
         self.exported_dataset_dir = ""
+        self._handoff_scene_generation = lf.slam._scene_epoch()
         explicit_export = bool(output_dir or self._cli_output_path)
         frame_sel = self.frame_selection_dict() if hasattr(self, "frame_selection_dict") else None
-        if not explicit_export and self.session is not None and callable(getattr(self.session, "handoff_to_scene", None)):
-            # Fast zero-copy in-memory SLAM -> 3DGS handoff skipping disk COLMAP round-trip.
-            try:
-                self._configure_training_params_for_handoff(has_masks=False)
-                try:
-                    res = self.session.handoff_to_scene(frame_selection=frame_sel) or {}
-                except TypeError:
-                    res = self.session.handoff_to_scene() or {}
-                mask_count = int(res.get("masks", 0) or 0)
-                if mask_count > 0:
-                    params = lf.optimization_params()
-                    if params and params.has_params():
-                        params.mask_mode = lf.MaskMode.IGNORE
-                self.dataset_dir = str(res.get("staging_root", "") or "")
-                self.handoff_counts["masks"] = mask_count
-                self.handoff_counts["in_memory"] = True
-                self.status[5] = "running"
-                self.timeline_visible = False
-                self._sync_timeline_dock(force=True)
-                self.handoff_phase = "loading"
-                self.handoff_t = time.monotonic()
-                self.touch()
-                return
-            except Exception as exc:
-                log = getattr(lf, "log", None)
-                if log is not None and callable(getattr(log, "info", None)):
-                    log.info(f"Capture: in-memory SLAM handoff unavailable ({exc}); falling back to disk COLMAP export")
+        prepare = getattr(self.session, "_prepare_handoff", None)
+        if not explicit_export and callable(prepare):
+            self._handoff_frame_selection = frame_sel
+            self.handoff_future = self.pool.submit(prepare, frame_sel, self._handoff_scene_generation)
+            self.handoff_future.add_done_callback(lambda _f: lf.ui.request_redraw())
+            self.handoff_phase = "loading"
+            self.status[5] = "running"
+            self.touch()
+            return
+        self._export_for_training(output_dir, frame_sel)
 
+    def _export_for_training(self, output_dir, frame_sel) -> None:
+        explicit_export = bool(output_dir or self._cli_output_path)
         override = os.environ.get("LFS_CAPTURE_EXPORT_DIR", "").strip()
         if explicit_export:
             target = Path(output_dir or self._cli_output_path)
@@ -685,13 +737,70 @@ class SlamHandoffMixin:
         except Exception:
             pass
 
+    def _handoff_scene_stale(self) -> bool:
+        return (self._handoff_scene_generation is not None
+                and lf.slam._scene_epoch() != self._handoff_scene_generation)
+
+    def _discard_stale_handoff(self) -> None:
+        if self.handoff_future is not None:
+            self.handoff_future.cancel()
+            self.handoff_future = None
+        if self.dataset_export_cancel is not None:
+            self.dataset_export_cancel.set()
+            self.dataset_export_cancel = None
+        self.export_future = None
+        self.dataset_export_progress = self._shown_export_progress = None
+        self._handoff_frame_selection = None
+        self._handoff_scene_generation = None
+        self.handoff_phase = self.status[5] = "ready"
+        self.touch()
+
     def _poll_handoff(self) -> None:
+        if self._handoff_scene_stale():
+            self._discard_stale_handoff()
+            return
+        if self.handoff_future is not None:
+            if not self.handoff_future.done():
+                return
+            future, self.handoff_future = self.handoff_future, None
+            frame_sel, self._handoff_frame_selection = self._handoff_frame_selection, None
+            try:
+                apply_dataset = future.result()
+                self._configure_training_params_for_handoff(has_masks=False)
+                result = apply_dataset()
+            except Exception as exc:
+                log = getattr(lf, "log", None)
+                if log is not None:
+                    log.info(f"Capture: in-memory SLAM handoff unavailable ({exc}); falling back to disk COLMAP export")
+                # A failed scene apply may have cleared the old scene itself.
+                self._handoff_scene_generation = lf.slam._scene_epoch()
+                self._export_for_training(None, frame_sel)
+                return
+            if result is None:
+                self._discard_stale_handoff()
+                return
+            self._handoff_scene_generation = None
+            self.dataset_dir = str(result["staging_root"])
+            self.handoff_counts["masks"] = int(result["masks"])
+            self.handoff_counts["in_memory"] = True
+            self.timeline_visible = False
+            self._sync_timeline_dock(force=True)
+            self.handoff_t = time.monotonic()
+            self.touch()
+            return
+        if self.dataset_export_progress is not None:
+            current_progress = self.dataset_export_progress[0]
+            if current_progress != self._shown_export_progress:
+                self._shown_export_progress = current_progress
+                self.touch()
         if self.handoff_phase == "exporting" and self.export_future is not None and self.export_future.done():
             fut, self.export_future = self.export_future, None
             self.dataset_export_cancel = None
+            self.dataset_export_progress = self._shown_export_progress = None
             try:
                 result = fut.result()
             except Exception as error:
+                self._handoff_scene_generation = None
                 self.handoff_phase = "error"
                 self.status[5] = "error"
                 self.error = lf.ui.tr("capture.err_export_failed").format(error=error)
@@ -703,6 +812,7 @@ class SlamHandoffMixin:
                 self.status[5] = "done"
                 self.touch()
                 return
+            self._handoff_scene_generation = None
             self.dataset_dir = str(result)
             masks_dir = os.path.join(self.dataset_dir, "masks")
             has_masks = os.path.isdir(masks_dir) and any(os.scandir(masks_dir))

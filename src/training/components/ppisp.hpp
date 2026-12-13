@@ -301,7 +301,7 @@ namespace lfs::training {
                                         const PPISPRegion& region);
 
         void allocate_tensors();
-        void init_color_pinv_block_diag();
+        void init_runtime_tensors();
 
         // Parameter tensors (all on GPU)
         // Exposure: [num_frames] - per-frame exposure in log-space
@@ -331,9 +331,10 @@ namespace lfs::training {
         lfs::core::Tensor crf_exp_avg_sq_;
         lfs::core::Tensor crf_grad_;
 
-        // Scratch for apply_with_exposure: 1-element exposure + identity colour.
+        // Manual colour overrides must never overwrite the neutral free-view colour.
         lfs::core::Tensor override_exposure_;
         lfs::core::Tensor override_color_;
+        lfs::core::Tensor identity_color_;
 
         // Scratch buffers for backward_with_controller_params (preallocated)
         lfs::core::Tensor ctrl_bwd_exposure_;
