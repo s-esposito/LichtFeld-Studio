@@ -166,7 +166,7 @@ Garden 4x, 16000 views, from `init.ply`, LichtFeld's eval:
 |---|---|---|---|---|---|---|
 | MCMC | optgs | 1M | 25.58 | 0.793 | 0.218 | 458 s |
 | IGS+ | Adam | 4M (default) | 27.83 | 0.877 | 0.091 | 125 s |
-| IGS+ | optgs | 4M (default) | out of GPU memory at 1.3M Gaussians (24 GB, shared with another job) | | | |
+| IGS+ | optgs | 4M (default) | 26.06 (after the 2026-12-12 memory work; before it, out of GPU memory at 1.3M Gaussians on a shared GPU) | 0.825 | 0.142 | 454 s, peak 11.0 GiB |
 | IGS+ | Adam | 1M | 26.93 | 0.837 | 0.157 | 95 s |
 | IGS+ | optgs | 1M | 25.43 | 0.778 | 0.239 | 352 s |
 | MRNF | Adam | 5M (default), exposure correction | 28.23 | 0.883 | 0.083 | 225 s |
