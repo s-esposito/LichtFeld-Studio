@@ -165,11 +165,21 @@ Change log of the optgs performance and memory work (one commit each, so any can
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
 LichtFeld's default since 5fdd85508; B: every Gaussian, neighbours every 100 steps, `--optgs-all-rows`; until
-5fdd85508 B was the default and A `--optgs-active-only`). A: 3 runs, `--seed` 42, 1
-and 2 (image order). B: today's runs, all seed 42, so its range is run-to-run noise only:
+5fdd85508 B was the default and A `--optgs-active-only`). Paired by `--seed` (the image order); seed 42 is the
+default, where B ran several times (range):
 
-| Strategy | B PSNR | B wall | A PSNR | A wall | A peak VRAM |
-|---|---|---|---|---|---|
-| MCMC | 25.42 to 25.61 | 197 to 209 s | 24.88 to 25.22 | 171 to 172 s | 3574 to 3628 MiB |
-| IGS+ | 25.59 to 26.26 | 174 to 179 s | 25.03 to 26.15 | 168 to 172 s | 3576 to 3608 MiB |
-| MRNF | 26.10 to 26.22 | 184 to 190 s | 26.07 to 26.16 | 171 to 172 s | 3696 to 3744 MiB |
+| Strategy | Seed | A PSNR | B PSNR | B - A | A wall | B wall |
+|---|---|---|---|---|---|---|
+| MCMC | 42 | 25.22 | 25.42 to 25.61 | +0.2 to +0.4 | 172 s | 197 to 209 s |
+| MCMC | 1 | 24.88 | 25.50 | +0.62 | 172 s | 199 s |
+| MCMC | 2 | 25.07 | 25.64 | +0.57 | 171 s | 199 s |
+| IGS+ | 42 | 26.15 | 25.59 to 26.26 | -0.6 to +0.1 | 168 s | 174 to 179 s |
+| IGS+ | 1 | 25.23 | 25.39 | +0.16 | 171 s | 178 s |
+| IGS+ | 2 | 25.03 | 25.44 | +0.41 | 172 s | 178 s |
+| MRNF | 42 | 26.07 | 26.10 to 26.22 | +0.0 to +0.2 | 171 s | 184 to 190 s |
+| MRNF | 1 | 26.16 | 26.14 | -0.02 | 172 s | 183 s |
+| MRNF | 2 | 26.07 | 26.08 | +0.01 | 171 s | 183 s |
+
+B is better with MCMC at every seed (about +0.6 dB at seeds 1 and 2), mostly better with IGS+, and equal with MRNF;
+A is 4 to 14% faster. Peak VRAM is about the same (A 3574 to 3758, B 3612 to 3740 MiB). IGS+ varies most with the
+seed (A 25.03 to 26.15).
