@@ -218,7 +218,8 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | a65606a08 | No Adam moments under optgs (the engine keeps its own): AdamConfig::moments off, gradients only | peak VRAM MCMC 3940 to 3790, IGS+ 3852 to 3698, MRNF 3950 to 3834 MiB; PSNR 25.42 / 25.73 / 26.15; Adam unchanged (IGS+ 26.91, MRNF 27.44) |
 | 982a48392 | SH-rest kept fp32 for runs launched with optgs (no 16-bit codes, so no fp32 scratch and no decode/encode per step) | peak VRAM MCMC 3790 to 3666, IGS+ 3698 to 3582, MRNF 3834 to 3740 MiB; PSNR 25.57 / 25.81 / 26.10; Adam unchanged |
 | 9c731fd8c | API v6 (setting A optgs.cpp's default); LichtFeld sets both fields, keeping B by default and A with --optgs-active-only | MCMC B 25.48, 197 s, 3700 MiB |
-| (next) | Setting A LichtFeld's default too (user's choice, after the A/B runs below): `optgs_active_only` renamed `optgs_all_rows` as in optgs.cpp, `--optgs-all-rows` for B | A as measured below |
+| 5fdd85508 | Setting A LichtFeld's default too (user's choice, after the A/B runs below): `optgs_active_only` renamed `optgs_all_rows` as in optgs.cpp, `--optgs-all-rows` for B | MCMC 25.09, IGS+ 25.26, MRNF 26.08, 170 to 172 s |
+| 4a0a8be3a | Review: the external step returns nothing; deleted rows kept dead by a masked fill (no GPU sync per step); one AdamOptimizer helper for the per-row resets; stubs for the panel's optgs calls | same runs as above |
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
 `--optgs-active-only`; B: every Gaussian, neighbours every 100 steps, LichtFeld's default). A: 3 runs, `--seed` 42, 1
