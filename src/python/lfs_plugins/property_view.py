@@ -126,7 +126,7 @@ BOOL_PROPS = (
     "eval_all",
     "eval_flip",
     "eval_green_infill",
-    "optgs_active_only",
+    "optgs_all_rows",
 )
 
 SELECT_PROPS = ("mask_mode", "bg_mode", "normal_loss_space", "eval_space", "eval_bit_depth")
@@ -177,7 +177,7 @@ def _run(
 
 
 BASIC_RUNS = (
-    _run("basic_optgs", "optgs_active_only", visibility_condition_id="dep_optgs"),
+    _run("basic_optgs", "optgs_all_rows", visibility_condition_id="dep_optgs"),
     _run("basic_optgs_knn", "optgs_knn_every", visibility_condition_id="dep_optgs_knn"),
     _run("basic_struct", "iterations", "max_cap"),
     _run(

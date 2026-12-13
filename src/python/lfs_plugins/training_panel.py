@@ -665,7 +665,7 @@ class TrainingPanel(Panel):
             "dep_mrnf": _is_mrnf_strategy(params.strategy),
             "dep_igs": params.strategy == "igs+",
             "dep_optgs": _uses_optgs(params),
-            "dep_optgs_knn": _uses_optgs(params) and not params.optgs_active_only,
+            "dep_optgs_knn": _uses_optgs(params) and params.optgs_all_rows,
             "dep_sparsity": params.enable_sparsity,
             "dep_random": params.random,
             "dep_eval": params.enable_eval,
@@ -902,7 +902,7 @@ class TrainingPanel(Panel):
             lambda: p() is not None and p().has_params() and bool(p().noise_infill_mesh),
         )
         model.bind_func("dep_optgs", lambda: _uses_optgs(p()))
-        model.bind_func("dep_optgs_knn", lambda: _uses_optgs(p()) and not p().optgs_active_only)
+        model.bind_func("dep_optgs_knn", lambda: _uses_optgs(p()) and p().optgs_all_rows)
         model.bind_func(
             "has_optgs_library",
             lambda: p() is not None and p().has_params() and bool(p().optgs_library),

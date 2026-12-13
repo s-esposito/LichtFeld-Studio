@@ -679,9 +679,9 @@ EXPECTED_CHECKBOX_ROWS = {
         "training_params.eval_green_infill",
         "training.tooltip.eval_green_infill",
     ),
-    "optgs_active_only": (
-        "training.optgs.active_only",
-        "training.tooltip.optgs_active_only",
+    "optgs_all_rows": (
+        "training.optgs.all_rows",
+        "training.tooltip.optgs_all_rows",
     ),
 }
 

@@ -648,12 +648,13 @@ namespace lfs::core::param {
                          "The optgs model (.gguf) for the optgs optimizer; empty: $OPTGS_MODEL")
             .flags(PROP_NEEDS_RESTART)
             .all_strategies()
-            .bool_prop(&OptimizationParameters::optgs_active_only,
-                       "optgs_active_only", "optgs: Only Gaussians with a Gradient", d.optgs_active_only,
-                       "optgs updates only the Gaussians with a gradient and searches their neighbours every step "
-                       "(the model's released config); off: every Gaussian, faster")
-            .locale("training.optgs.active_only")
-            .tooltip("training.tooltip.optgs_active_only")
+            .bool_prop(&OptimizationParameters::optgs_all_rows,
+                       "optgs_all_rows", "optgs: Update Every Gaussian", d.optgs_all_rows,
+                       "optgs updates every Gaussian and searches their neighbours every optgs_knn_every steps; off "
+                       "(default): only the Gaussians with a gradient, neighbours every step (the model's released "
+                       "config, faster)")
+            .locale("training.optgs.all_rows")
+            .tooltip("training.tooltip.optgs_all_rows")
             .flags(PROP_NEEDS_RESTART)
             .all_strategies()
             .int_prop(&OptimizationParameters::optgs_knn_every,

@@ -348,10 +348,10 @@ namespace lfs::core {
             int views_per_update = 0;
             std::string optgs_library = ""; // liboptgs.so; empty: $OPTGS_LIBRARY, else liboptgs.so on the loader's path
             std::string optgs_model = "";   // the optgs model (.gguf); empty: $OPTGS_MODEL
-            // optgs's two step variants: every Gaussian updated each step and their neighbours searched every
-            // optgs_knn_every steps (the fastest), or only the Gaussians with a gradient, their neighbours searched
-            // every step (the model's released config).
-            bool optgs_active_only = false;
+            // optgs's two step variants, as optgs.cpp's own all_rows: off (setting A, the default) only the Gaussians
+            // with a gradient, their neighbours searched every step (the model's released config, the fastest); on
+            // (setting B) every Gaussian updated each step, their neighbours searched every optgs_knn_every steps.
+            bool optgs_all_rows = false;
             int optgs_knn_every = 100;
 
             // Mask parameters

@@ -142,8 +142,9 @@ The model was not trained with densification, so the scores check that nothing b
   from a host copy; its per-row state is remapped only when the strategy changed the rows (`RowMap::changed`). shN is
   bound in place when stored as fp32, as it is for a run launched with optgs; 16-bit codes (optgs chosen later in
   the GUI) go through a canonical fp32 copy each step.
-- Settings: optgs's two step variants are exposed as `--optgs-active-only` (only the Gaussians with a gradient, their
-  neighbours searched every step: the model's released config) and `--optgs-knn-every N` (otherwise; default 100).
+- Settings: optgs's two step variants, as optgs.cpp's `all_rows`: by default (setting A) only the Gaussians with a
+  gradient, their neighbours searched every step (the model's released config); `--optgs-all-rows` (setting B) every
+  Gaussian, their neighbours searched every `--optgs-knn-every N` steps (default 100).
   Backend and device stay fixed (CUDA device 0, where LichtFeld's tensors are).
 - Views per update (`--views-per-update N`, `views_per_update`), for either optimizer: each iteration still renders one
   view, and `AdamOptimizer` adds up the gradients of N iterations and updates at the last (iteration % N == N - 1),
@@ -217,6 +218,7 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | a65606a08 | No Adam moments under optgs (the engine keeps its own): AdamConfig::moments off, gradients only | peak VRAM MCMC 3940 to 3790, IGS+ 3852 to 3698, MRNF 3950 to 3834 MiB; PSNR 25.42 / 25.73 / 26.15; Adam unchanged (IGS+ 26.91, MRNF 27.44) |
 | 982a48392 | SH-rest kept fp32 for runs launched with optgs (no 16-bit codes, so no fp32 scratch and no decode/encode per step) | peak VRAM MCMC 3790 to 3666, IGS+ 3698 to 3582, MRNF 3834 to 3740 MiB; PSNR 25.57 / 25.81 / 26.10; Adam unchanged |
 | 9c731fd8c | API v6 (setting A optgs.cpp's default); LichtFeld sets both fields, keeping B by default and A with --optgs-active-only | MCMC B 25.48, 197 s, 3700 MiB |
+| (next) | Setting A LichtFeld's default too (user's choice, after the A/B runs below): `optgs_active_only` renamed `optgs_all_rows` as in optgs.cpp, `--optgs-all-rows` for B | A as measured below |
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
 `--optgs-active-only`; B: every Gaussian, neighbours every 100 steps, LichtFeld's default). A: 3 runs, `--seed` 42, 1

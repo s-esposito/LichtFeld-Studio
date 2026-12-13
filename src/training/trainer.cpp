@@ -4383,11 +4383,11 @@ namespace lfs::training {
             // Loaded first, before the dataset: a missing or wrong library is reported at once.
             const auto& opt = params.optimization;
             optgs::RunParams run;
-            // Both set, whatever optgs.cpp's defaults: every Gaussian, neighbours searched every optgs_knn_every steps
-            // (setting B by default), or with optgs_active_only only those with a gradient, their neighbours searched
-            // every step (setting A, the model's released config).
-            run.all_rows = opt.optgs_active_only ? 0u : 1u;
-            run.knn_every = opt.optgs_active_only ? 1u : static_cast<uint32_t>(std::max(opt.optgs_knn_every, 1));
+            // Both set, whatever optgs.cpp's defaults: only the Gaussians with a gradient, their neighbours searched
+            // every step (setting A, the default), or with optgs_all_rows every Gaussian, neighbours searched every
+            // optgs_knn_every steps (setting B).
+            run.all_rows = opt.optgs_all_rows ? 1u : 0u;
+            run.knn_every = opt.optgs_all_rows ? static_cast<uint32_t>(std::max(opt.optgs_knn_every, 1)) : 1u;
             auto created = OptgsOptimizer::create(opt.optgs_library, opt.optgs_model, run);
             if (!created)
                 return std::unexpected(created.error());
