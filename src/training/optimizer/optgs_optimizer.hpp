@@ -8,7 +8,7 @@
 // backpropagates as usual, on the deferred backward path that leaves the gradients in AdamOptimizer's buffers; this
 // class takes the update step from them. AdamOptimizer adds up the gradients of several views before each step
 // (--views-per-update; by default kOptgsViewsPerStep, what the model was trained on). The optgs session reads those
-// gradients and updates the model's tensors in place (optgs.cpp's bound columns, API version 5), keeping no copy of
+// gradients and updates the model's tensors in place (optgs.cpp's bound columns, API version 6), keeping no copy of
 // either; between steps the strategy densifies the model, as recorded in row_map(), and the session's per-row state
 // follows.
 
@@ -32,7 +32,7 @@ namespace lfs::training {
     class OptgsOptimizer {
     public:
         // Loads the library and the model (OptgsLibrary, OptgsModel). The session is created at the first step, on
-        // the Gaussians as they are then, with `run`'s step variant (knn_every, active_only); backend and device stay
+        // the Gaussians as they are then, with `run`'s step variant (knn_every, all_rows); backend and device stay
         // the default, CUDA device 0, where LichtFeld's tensors are.
         static std::expected<std::unique_ptr<OptgsOptimizer>, std::string> create(const std::string& library_path,
                                                                                   const std::string& model_path,

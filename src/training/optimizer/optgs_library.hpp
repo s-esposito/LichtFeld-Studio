@@ -16,7 +16,7 @@
 
 namespace lfs::training::optgs {
 
-    inline constexpr uint32_t kApiVersion = 5; // OPTGS_API_VERSION these declarations match
+    inline constexpr uint32_t kApiVersion = 6; // OPTGS_API_VERSION these declarations match
 
     // optgs_status
     enum Status : int {
@@ -41,14 +41,14 @@ namespace lfs::training::optgs {
         const char* backend = nullptr; // NULL: the default backend
         int device = 0;
         uint64_t seed = 0;      // of the initial network state
-        uint32_t knn_every = 0; // steps between neighbour searches; 0: 100
-        // 0: every Gaussian stepped (optgs's fastest setting); else only those with a gradient, their neighbours
-        // searched every knn_every steps (1: every step, the released config)
-        uint32_t active_only = 0;
+        uint32_t knn_every = 0; // steps between neighbour searches; 0: 1
+        // 0: only the Gaussians with a gradient stepped (with knn_every 1, setting A, the released config's); else
+        // every Gaussian (with knn_every 100, setting B, optgs's fastest)
+        uint32_t all_rows = 0;
     };
     static_assert(sizeof(RunParams) == 32 && offsetof(RunParams, seed) == 16 && offsetof(RunParams, knn_every) == 24 &&
-                      offsetof(RunParams, active_only) == 28,
-                  "optgs_run_params of API version 5");
+                      offsetof(RunParams, all_rows) == 28,
+                  "optgs_run_params of API version 6");
 
     // optgs_gaussians_view: means [n,3], log scales [n,3], quaternions [n,4] WXYZ, logit opacities [n],
     // sh [n,3,(sh_degree+1)^2] channel-major, in host memory (the session's creation).
@@ -76,7 +76,7 @@ namespace lfs::training::optgs {
         uint32_t sh_rest_layout = SH_ROWS;
     };
     static_assert(sizeof(Column) == 16 && sizeof(DeviceColumns) == 112 && offsetof(DeviceColumns, sh_rest_layout) == 104,
-                  "optgs_device_columns of API version 5");
+                  "optgs_device_columns of API version 6");
 
     // optgs_row_origin, for set_gaussians_bound's per-row origin
     enum RowOrigin : uint8_t { ROW_KEPT = 0,

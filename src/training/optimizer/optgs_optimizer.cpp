@@ -98,9 +98,9 @@ namespace lfs::training {
         out->run_.backend = nullptr;
         out->run_.device = 0;
         LOG_INFO("optgs optimizer: {} (API version {}), {}", (*library)->path(), optgs::kApiVersion,
-                 run.active_only ? std::string("only Gaussians with a gradient")
-                                 : std::format("every Gaussian, neighbours searched every {} steps",
-                                               run.knn_every ? run.knn_every : 100u));
+                 run.all_rows ? std::format("every Gaussian, neighbours searched every {} steps",
+                                            run.knn_every ? run.knn_every : 1u)
+                              : std::string("only Gaussians with a gradient"));
         return out;
     }
 
@@ -214,8 +214,8 @@ namespace lfs::training {
         if (!sh_in_place)
             sh_value::scatter_canonical_into_shN(model, all, sh_scratch_);
 
-        // optgs steps every row by default (RunParams::active_only 0), soft-deleted ones too. A deleted row stays dead
-        // by its zero rotation until a strategy reuses it: keep it zero.
+        // With RunParams::all_rows optgs steps every row, soft-deleted ones too. A deleted row stays dead by its zero
+        // rotation until a strategy reuses it: keep it zero.
         if (model.has_deleted_mask()) {
             const Tensor deleted = model.deleted().slice(0, 0, n).nonzero().squeeze(-1);
             if (deleted.numel() > 0)

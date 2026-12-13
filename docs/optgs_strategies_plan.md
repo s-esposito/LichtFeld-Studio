@@ -137,7 +137,7 @@ The model was not trained with densification, so the scores check that nothing b
   OOM undo truncates rows, which the size check catches.
 - IGS+ draws split parents with every score clamped to at least 1e-12, so a free row could in principle be drawn; with
   real scores near 1 and at least k nonzero rows, the Gumbel top-k does not pick it in practice. Same under Adam; left.
-- LichtFeld uses optgs.cpp API v5 (bound columns since v4; `-DOPTGS_CUDA=ON`): the session reads the gradients in AdamOptimizer's buffers
+- LichtFeld uses optgs.cpp API v6 (bound columns since v4; `-DOPTGS_CUDA=ON`): the session reads the gradients in AdamOptimizer's buffers
   and updates the model's tensors in place (bound columns), with no copy of either on either side. It is created once
   from a host copy; its per-row state is remapped only when the strategy changed the rows (`RowMap::changed`). shN is
   bound in place when stored as fp32, as it is for a run launched with optgs; 16-bit codes (optgs chosen later in
@@ -215,4 +215,14 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 407831949 | API v5; active_only still searches every step | MCMC 25.50, 226 s |
 | 55abefd8b | RowMap marked changed only by real changes: the refine undo snapshot read it every iteration, so every step remapped the engine's state | MCMC 25.50, 226 to 206 s; IGS+ 25.63, 193 to 179 s; update step 27.8 to 25.0 ms, 310 to 28 MB copied |
 | a65606a08 | No Adam moments under optgs (the engine keeps its own): AdamConfig::moments off, gradients only | peak VRAM MCMC 3940 to 3790, IGS+ 3852 to 3698, MRNF 3950 to 3834 MiB; PSNR 25.42 / 25.73 / 26.15; Adam unchanged (IGS+ 26.91, MRNF 27.44) |
-| (next) | SH-rest kept fp32 for runs launched with optgs (no 16-bit codes, so no fp32 scratch and no decode/encode per step) | peak VRAM MCMC 3790 to 3666, IGS+ 3698 to 3582, MRNF 3834 to 3740 MiB; PSNR 25.57 / 25.81 / 26.10; Adam unchanged |
+| 982a48392 | SH-rest kept fp32 for runs launched with optgs (no 16-bit codes, so no fp32 scratch and no decode/encode per step) | peak VRAM MCMC 3790 to 3666, IGS+ 3698 to 3582, MRNF 3834 to 3740 MiB; PSNR 25.57 / 25.81 / 26.10; Adam unchanged |
+| (next) | API v6 (setting A optgs.cpp's default); LichtFeld sets both fields, keeping B by default and A with --optgs-active-only | MCMC B 25.48, 197 s, 3700 MiB |
+
+Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
+`--optgs-active-only`; B: every Gaussian, neighbours every 100 steps, LichtFeld's default). B is today's runs' range:
+
+| Strategy | B PSNR | B wall | A PSNR | A wall | A peak VRAM |
+|---|---|---|---|---|---|
+| MCMC | 25.42 to 25.61 | 197 to 209 s | 25.22 | 172 s | 3610 MiB |
+| IGS+ | 25.59 to 26.26 | 174 to 179 s | 26.15 | 168 s | 3582 MiB |
+| MRNF | 26.10 to 26.22 | 184 to 190 s | 26.07 | 171 s | 3744 MiB |
