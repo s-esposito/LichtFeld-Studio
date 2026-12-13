@@ -5,7 +5,6 @@
 #include "optgs_optimizer.hpp"
 
 #include "adam_optimizer.hpp"
-#include "core/cuda/sh_layout.cuh"
 #include "core/logger.hpp"
 #include "core/splat_data.hpp"
 #include "lfs/training/live_model_mutation_guard.hpp"
@@ -24,45 +23,25 @@ namespace lfs::training {
                   "RowMap's origins are optgs_row_origin's");
 
     namespace {
-        // Gaussians in optgs's layout (optgs_gaussians_view), contiguous fp32 on the GPU: means [n,3], log scales
-        // [n,3], quaternions WXYZ [n,4], logit opacities [n], sh [n,3,1+rest] channel-major with the DC term first.
-        struct Rows {
+        // The model's Gaussians in host memory, in optgs's layout (optgs_gaussians_view), for the session's creation:
+        // means [n,3], log scales [n,3], quaternions WXYZ [n,4], logit opacities [n], sh [n,3,16] channel-major with
+        // the DC term first (shN decoded from its 16-bit codes when quantized). SH degree 3, which run_step checks.
+        struct HostGaussians {
             Tensor means, scales, quats, opacities, sh;
-            uint32_t n = 0, sh_degree = 0;
 
-            optgs::GaussiansView view() const {
-                return {n, sh_degree, means.ptr<float>(), scales.ptr<float>(), quats.ptr<float>(),
-                        opacities.ptr<float>(), sh.ptr<float>()};
+            optgs::GaussiansView view(const uint32_t n) const {
+                return {n, 3, means.ptr<float>(), scales.ptr<float>(), quats.ptr<float>(), opacities.ptr<float>(),
+                        sh.ptr<float>()};
             }
         };
 
-        uint32_t degree_of(const uint32_t rest) {
-            return static_cast<uint32_t>(lfs::core::sh_degree_for_rest_coefficients(rest));
-        }
-
-        // sh0 [n,1,3] and the rest [n,rest,3] as optgs's [n,3,1+rest].
-        Tensor pack_sh(const Tensor& sh0, const Tensor& rest) {
-            const Tensor all = rest.is_valid() && rest.numel() > 0 ? Tensor::cat({sh0, rest}, 1) : sh0;
-            return all.permute({0, 2, 1}).contiguous();
-        }
-
-        // The model's current values. shN is decoded from its 16-bit codes when quantized.
-        Rows model_rows(lfs::core::SplatData& model) {
-            Rows r;
-            r.n = static_cast<uint32_t>(model.size());
-            const auto rest = static_cast<uint32_t>(model.max_sh_coeffs_rest());
-            r.sh_degree = degree_of(rest);
-            r.means = model.means().contiguous();
-            r.scales = model.scaling_raw().contiguous();
-            r.quats = model.rotation_raw().contiguous();
-            r.opacities = model.opacity_raw().contiguous();
-            Tensor canonical;
-            if (rest > 0) {
-                const Tensor all = Tensor::arange(int64_t{0}, int64_t{r.n}, int64_t{1}, Device::CUDA, DataType::Int64);
-                sh_value::gather_shN_to_canonical(model, all, canonical);
-            }
-            r.sh = pack_sh(model.sh0(), canonical);
-            return r;
+        HostGaussians host_gaussians(lfs::core::SplatData& model, const uint32_t n) {
+            Tensor rest;
+            sh_value::gather_shN_to_canonical(
+                model, Tensor::arange(int64_t{0}, int64_t{n}, int64_t{1}, Device::CUDA, DataType::Int64), rest);
+            return {model.means().contiguous().cpu(), model.scaling_raw().contiguous().cpu(),
+                    model.rotation_raw().contiguous().cpu(), model.opacity_raw().contiguous().cpu(),
+                    Tensor::cat({model.sh0(), rest}, 1).permute({0, 2, 1}).contiguous().cpu()};
         }
 
         // A contiguous CUDA float tensor as an optgs column: row 0 and the floats between rows.
@@ -128,10 +107,8 @@ namespace lfs::training {
         if (!session_) {
             // Created on the Gaussians as they are at the first step, from host memory (the C API's only creation).
             // The first bind below writes them back as the session made them (clamped).
-            const Rows values = model_rows(model);
-            const Rows host{values.means.cpu(), values.scales.cpu(), values.quats.cpu(), values.opacities.cpu(),
-                            values.sh.cpu(), n, values.sh_degree};
-            const optgs::GaussiansView init = host.view();
+            const HostGaussians host = host_gaussians(model, n);
+            const optgs::GaussiansView init = host.view(n);
             if (const int st = api.session_create_optimizer(model_->get(), &init, &run_, &session_); st != optgs::OK)
                 return std::format("optgs optimizer: creating the session failed: {}", text(st));
         } else if (row_map_.size() != n) {

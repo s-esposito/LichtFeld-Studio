@@ -1,6 +1,7 @@
 # The optgs optimizer with MRNF and IGS+
 
-Status: implemented. `--optimizer optgs` runs with `--strategy mcmc`, `igs+` and `mrnf`. Results are in section 6.
+Status: implemented. `--optimizer optgs` runs with `--strategy mcmc`, `igs+` and `mrnf`. What was done and the
+results are in section 5; the change log of the later performance work is at its end.
 
 ## 1. What has to change, and where
 
@@ -8,7 +9,7 @@ optgs keeps state for every Gaussian, indexed by row: a latent state, and the Ad
 (moments m, v and step t). Whenever a strategy adds, overwrites, removes or reorders rows, it must record the change in
 the `RowMap` (`src/training/optimizer/row_map.hpp`), which the optimizer hands to optgs.cpp at its next step.
 
-**optgs.cpp: no change.** Its row origins (API v2, unchanged in v3) already express every operation of the PyTorch reference
+**optgs.cpp: no change.** Its row origins (since API v2) already express every operation of the PyTorch reference
 (`optgs/scene_trainer/optimizer/layer.py`, `optimizer_knn_based.py`, defaults in `refiner/*.yaml`):
 
 | Operation | PyTorch optgs (reference) | optgs.cpp, as LichtFeld records it |
@@ -21,85 +22,26 @@ the `RowMap` (`src/training/optimizer/row_map.hpp`), which the optimizer hands t
 | opacity reset | opacity moments of every row zero; t kept | flag `OPTGS_RESET_OPACITY_MOMENTS` |
 | reorder | (none) | `KEPT` with a permuted source |
 
-**LichtFeld: all the work.** Three parts: new `RowMap` operations, hooks in each strategy, and a few fixes in the
-trainer that the survey of the code turned up.
+**LichtFeld: all the work.** New `RowMap` operations, hooks in each strategy, and a few fixes in the trainer.
 
 ## 2. What MRNF and IGS+ do to rows
 
-Both use soft deletion and the same split. Line numbers are of the fork at 89f5ee531.
+Both use soft deletion and the same split.
 
 | Mutation | IGS+ | MRNF | Record as |
 |---|---|---|---|
-| Soft delete (row stays, marked free) | `remove` :966 | `soft_delete_rows` :1498 (prune, retire, exchange victims, `prune_at_step`) | `clear(rows)`: `FRESH` |
-| Split: the parent row is overwritten by child A; child B goes to a free slot, or is appended once free slots run out | `LAS_densify` :382, per chunk | `split_parents_into_children` :1968, per chunk | parent and child B both `CHILD` of the parent (PyTorch's split) |
-| Seeds with no parent (free slots, then appended) | none | `append_blob_seeds` :2866 | `seed(rows)`: `NEW` (D2) |
-| Compaction (stable gather, fewer rows) | none | `compact_splats` :2135 (`enforce_max_cap`, `remove_gaussians`) | `select(survivors)`: `KEPT` (D1) |
-| Opacity reset | `reset_opacity` :650 | none | the opacity-moments flag |
-| Morton reorder | `for_each_gaussian_row` :834 | `for_each_gaussian_row` :1222 | permute the map (as MCMC, done) |
-| Position noise | none | `inject_noise` :2441, and a fused variant | once per optgs step (as MCMC, done there) |
+| Soft delete (row stays, marked free) | `remove` | `soft_delete_rows` (prune, retire, exchange victims, `prune_at_step`) | `clear(rows)`: `FRESH` |
+| Split: the parent row is overwritten by child A; child B goes to a free slot, or is appended once free slots run out | `LAS_densify`, per chunk | `split_parents_into_children`, per chunk | parent and child B both `CHILD` of the parent (PyTorch's split) |
+| Seeds with no parent (free slots, then appended) | none | `append_blob_seeds` | `seed(rows)`: `NEW` (D2) |
+| Compaction (stable gather, fewer rows) | none | `compact_splats` (`enforce_max_cap`, `remove_gaussians`) | `select(survivors)`: `KEPT` (D1) |
+| Opacity reset | `reset_opacity` | none | the opacity-moments flag |
+| Morton reorder | `for_each_gaussian_row` | `for_each_gaussian_row` | permute the map (as MCMC, done) |
+| Position noise | none | `inject_noise`, and a fused variant | once per optgs step (as MCMC, done there) |
 
 Both strategies reset the Adam moments of a split's parent and child, which is what `CHILD` does in optgs. Neither has a
 clone.
 
-## 3. Phases
-
-### Phase 0: common groundwork
-
-1. `RowMap` operations, each with a unit test on small tensors:
-   - `split(parents, child_rows)`: grows the map when `child_rows` go past its end, then marks parents and children
-     `CHILD` of the parent's source. A child of a `FRESH` or `NEW` row keeps that origin, as `relocate` does now.
-   - `mark_children(rows)`: for a parent that was shrunk and reset but whose child was dropped (failed capacity
-     preflight).
-   - `append_unparented(count)`: for seeds (D2).
-   - `select(keep_rows)`: gathers the map to fewer rows, for compaction.
-   - `reset_opacity_moments()`: a flag the optimizer passes to `set_gaussians_device` and clears at `reset`.
-2. `set_row_map` moves to `IStrategy` (default: ignore), replacing the `dynamic_cast<MCMC*>` in the trainer.
-3. **Refine on step boundaries.** A refine runs at the start of an iteration, while optgs may hold up to 7 views of
-   gradient for its next step. The strategies zero the gradient rows of the rows they touch, and a compaction drops
-   the whole buffer, so that step sees a partial gradient for those rows. In PyTorch optgs, densification runs between
-   steps. First measure how often this happens with MCMC today; then run the strategy's row changes only when no
-   gradient is pending. This affects MCMC too.
-4. Trainer fixes found by the survey, all affecting MCMC too:
-   - Live parameter edits (`setParams`) and checkpoint load replace the parameters without re-applying
-     `apply_optgs_settings` or `optgs_unsupported`: re-apply both.
-   - Frozen rows and crop damping are masks on Adam's step, which optgs replaces: refuse them under optgs for now.
-   - Resume: nothing of optgs is saved, and a resumed run starts a new session without saying so. Log a warning now;
-     saving the state is T3 (checkpoints) of the main plan.
-   - An OOM between a strategy's row change and its `RowMap` call leaves a stale map: record in the map first.
-
-### Phase 1: IGS+
-
-The smaller one: no compaction, no seeds, no noise.
-
-1. Hooks: `clear` in `remove`; `split` per chunk in `LAS_densify`, after the free-slot fill and after the append, so
-   that the early return on a failed preflight leaves map and model equal; `mark_children` for the parents whose child
-   was dropped; the map in `for_each_gaussian_row`; the opacity flag in `reset_opacity`.
-2. Check whether a free row can be drawn as a split parent (the sampling clamps every score to 1e-12); exclude free
-   rows if so.
-3. Allow `igs+` in `optgs_unsupported`.
-
-### Phase 2: MRNF
-
-1. Hooks: `clear` in `soft_delete_rows`; `split` per chunk in `split_parents_into_children` (the aligned parent and
-   child rows are already built there for ray depth); `mark_children`; seeds in `append_blob_seeds`, using the count
-   actually appended; `select` in `compact_splats`; the map in `for_each_gaussian_row`.
-2. Noise once per optgs step, as MCMC. Check first what the fused noise path does when the backward is deferred: it
-   may mark the noise as done without adding it.
-3. Allow `mrnf` in `optgs_unsupported`. LiDAR priors, which add MRNF's external seeds, stay refused (they need depth
-   or normal losses).
-
-### Phase 3: validation, per strategy
-
-1. `RowMap` unit tests (phase 0).
-2. A debug check at every optgs step: the map's size equals the model's; every source is in range; soft-deleted rows
-   are `FRESH`.
-3. Garden 4x, 16000 views, from `init.ply`, LichtFeld's eval: the strategy with Adam, with optgs, and with optgs where
-   every refine marks all rows `FRESH` (a control: carrying the state should not score below dropping it).
-4. One run in the GUI.
-
-The model was not trained with densification, so the scores check that nothing breaks, not that optgs beats Adam.
-
-## 4. Decisions
+## 3. Decisions
 
 - **D1. Compaction (MRNF).** LichtFeld's Adam zeroes every row's moments when it compacts. PyTorch optgs's prune keeps
   the survivors' state. Decided: follow PyTorch, survivors stay `KEPT`.
@@ -109,14 +51,14 @@ The model was not trained with densification, so the scores check that nothing b
   there is no row 0 yet).
 - **D3. Order.** Decided: IGS+ first, because it needs a subset of MRNF's hooks, then MRNF.
 
-## 5. Not in this plan
+## 4. Not supported
 
 - Edits of the training model from the GUI or the Python API while training (delete, crop, `apply_deleted`). A
   compaction is caught by the size check and stops the run; a mask-only delete is not seen. They corrupt Adam training
   in the same way.
 - Saving optgs's state in checkpoints (T3).
 
-## 6. What was done, and results
+## 5. What was done, and results
 
 - `RowMap` gained `grow_to`, `mark_children`, `seed`, `select` and the opacity-moments flag (`split` is `grow_to` plus
   the existing `relocate`); 10 unit tests in `tests/test_row_map.cpp`. `IStrategy::set_row_map` replaces the
@@ -222,7 +164,8 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 4a0a8be3a | Review: the external step returns nothing; deleted rows kept dead by a masked fill (no GPU sync per step); one AdamOptimizer helper for the per-row resets; stubs for the panel's optgs calls | same runs as above |
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
-`--optgs-active-only`; B: every Gaussian, neighbours every 100 steps, LichtFeld's default). A: 3 runs, `--seed` 42, 1
+LichtFeld's default since 5fdd85508; B: every Gaussian, neighbours every 100 steps, `--optgs-all-rows`; until
+5fdd85508 B was the default and A `--optgs-active-only`). A: 3 runs, `--seed` 42, 1
 and 2 (image order). B: today's runs, all seed 42, so its range is run-to-run noise only:
 
 | Strategy | B PSNR | B wall | A PSNR | A wall | A peak VRAM |
