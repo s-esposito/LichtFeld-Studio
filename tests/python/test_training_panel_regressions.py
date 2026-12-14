@@ -2442,6 +2442,33 @@ def test_int_select_writes_a_property_read_by_name(training_panel_module, monkey
     assert params.writes == [("views_per_update", 8)]
 
 
+def test_checkbox_writes_a_property_read_by_name(training_panel_module, monkeypatch):
+    class Params:
+        __slots__ = ("value", "writes")
+
+        def __init__(self):
+            self.value = False
+            self.writes = []
+
+        def has_params(self):
+            return True
+
+        def __getattr__(self, name):
+            if name == "optgs_all_rows":
+                return self.value
+            raise AttributeError(name)
+
+        def set(self, name, value):
+            self.writes.append((name, value))
+            self.value = value
+
+    params = Params()
+    monkeypatch.setattr(training_panel_module.lf, "optimization_params", lambda: params)
+    panel = training_panel_module.TrainingPanel()
+    assert panel._set_bool_prop("optgs_all_rows", True)
+    assert params.writes == [("optgs_all_rows", True)]
+
+
 @pytest.mark.parametrize(
     ("prop", "saved", "control_echo"),
     [

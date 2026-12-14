@@ -115,6 +115,15 @@ def _compact_count(count):
     return str(count)
 
 
+def _write_param(params, prop, value):
+    # Properties with an attribute binding are written through it; the others only
+    # through set(), since lichtfeld.OptimizationParams reads them via __getattr__.
+    if hasattr(type(params), prop):
+        setattr(params, prop, value)
+    else:
+        params.set(prop, value)
+
+
 def _is_mrnf_strategy(strategy):
     return property_view.canonical_strategy_name(strategy) == "mrnf"
 
@@ -2172,7 +2181,7 @@ class TrainingPanel(Panel):
         ):
             return False
         try:
-            setattr(params, prop, val)
+            _write_param(params, prop, val)
         except (ValueError, TypeError, RuntimeError) as e:
             lf.logger.warning(str(e))
             return False
@@ -2282,7 +2291,7 @@ class TrainingPanel(Panel):
         try:
             value = int(val_str)
             if value != getattr(params, prop):
-                params.set(prop, value)
+                _write_param(params, prop, value)
         except (ValueError, TypeError):
             pass
 
