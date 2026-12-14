@@ -2,13 +2,14 @@
 # SPDX-FileCopyrightText: 2026 LichtFeld Studio Authors
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Sets up the optgs optimizer: builds optgs.cpp's liboptgs.so for this machine's GPU and installs it, with an optgs
-# model, where LichtFeld looks when no path is given (<user data dir>/optgs). See docs/optgs_setup.md.
+# Sets up the optgs optimizer: builds optgs.cpp's liboptgs.so for this machine's GPU, makes the optgs model from the
+# released checkpoint on Hugging Face (optgs.cpp's tools/convert/get_model.sh), and installs both where LichtFeld looks
+# when no path is given (<user data dir>/optgs). See docs/optgs_setup.md.
 set -euo pipefail
 
 # The optgs.cpp commit LichtFeld is tested with. Its OPTGS_API_VERSION must equal kApiVersion in
 # src/training/optimizer/optgs_library.hpp: change both together.
-REF=75c61b95ff38ead579962409c4c6d34a8695abe9
+REF=512eb3ed65c55a2b5df3c5c88b31ab07e42003f2
 REPO=${OPTGS_CPP_REPO:-}
 GITHUB_REPO=s-esposito/optgs.cpp
 DIR=${LFS_HOME:-$HOME/.lichtfeld}/data/optgs
@@ -20,10 +21,10 @@ usage() {
     cat <<EOF
 Usage: $(basename "$0") [--model FILE.gguf] [--ref COMMIT] [--repo URL] [--dir DIR] [-- CMAKE_ARGS...]
 
-  --model FILE  the optgs model to install (default: \$OPTGS_MODEL; a model already installed is kept)
+  --model FILE  install this model (.gguf) instead of making one; default \$OPTGS_MODEL. Without either, a model
+                already installed is kept, else one is made from Hugging Face (needs python3, about 1.2 GB once)
   --ref COMMIT  the optgs.cpp commit to build (default: ${REF:0:8})
-  --repo URL    where to clone optgs.cpp from (default: \$OPTGS_CPP_REPO, else $GITHUB_REPO on GitHub, with gh
-                if it is signed in, else over SSH)
+  --repo URL    where to clone optgs.cpp from (default: \$OPTGS_CPP_REPO, else github.com/$GITHUB_REPO)
   --dir DIR     where to install (default: $DIR, where LichtFeld looks)
   CMAKE_ARGS    passed to optgs.cpp's configure, for example -DCMAKE_CXX_COMPILER=/usr/bin/g++
 
@@ -58,10 +59,10 @@ if [[ ! -d $SRC/.git ]]; then
     if [[ -n $REPO ]]; then
         git clone "$REPO" "$SRC" || die "cannot clone $REPO"
     elif command -v gh >/dev/null && gh auth status >/dev/null 2>&1; then
-        gh repo clone "$GITHUB_REPO" "$SRC" || die "cannot clone $GITHUB_REPO: it is private, so ask for access"
+        gh repo clone "$GITHUB_REPO" "$SRC" || die "cannot clone $GITHUB_REPO"
     else
-        git clone "git@github.com:$GITHUB_REPO.git" "$SRC" ||
-            die "cannot clone $GITHUB_REPO: it is private, so ask for access, then sign in (gh auth login) or add an SSH key"
+        git clone "https://github.com/$GITHUB_REPO.git" "$SRC" ||
+            die "cannot clone $GITHUB_REPO (while it is private: ask for access, then sign in with gh auth login)"
     fi
 fi
 git -C "$SRC" cat-file -e "$REF^{commit}" 2>/dev/null || git -C "$SRC" fetch origin
@@ -86,6 +87,10 @@ command -v ninja >/dev/null && [[ ! -f $SRC/build/CMakeCache.txt ]] && CMAKE_ARG
 ln -sfn "$SRC/build/liboptgs.so" "$DIR/liboptgs.so"
 if [[ -n $MODEL ]]; then
     cp "$MODEL" "$DIR/model.gguf"
+elif [[ ! -f $DIR/model.gguf ]]; then
+    "$SRC/tools/convert/get_model.sh" "$DIR/model.gguf.part" ||
+        die "cannot make the model (see above); or pass one with --model FILE.gguf"
+    mv "$DIR/model.gguf.part" "$DIR/model.gguf"
 fi
 
 # Load what was installed, as LichtFeld will: the API version it expects, and the model.
@@ -106,9 +111,5 @@ EOF
 fi
 
 echo "setup_optgs: installed $DIR/liboptgs.so (optgs.cpp ${REF:0:8}, API version $EXPECTED)"
-if [[ -f $DIR/model.gguf ]]; then
-    echo "setup_optgs: installed $DIR/model.gguf"
-    echo "setup_optgs: ready. Train with: LichtFeld-Studio -d <dataset> -o <output> --optimizer optgs"
-else
-    echo "setup_optgs: no model yet. Run again with --model FILE.gguf (see docs/optgs_setup.md, \"The model\")."
-fi
+echo "setup_optgs: installed $DIR/model.gguf"
+echo "setup_optgs: ready. Train with: LichtFeld-Studio -d <dataset> -o <output> --optimizer optgs"

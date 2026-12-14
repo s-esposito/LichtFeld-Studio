@@ -2,8 +2,8 @@
 
 The optgs optimizer (`--optimizer optgs`) steps the Gaussians with a learned model in place of Adam. LichtFeld renders
 and computes the gradients; [optgs.cpp](https://github.com/s-esposito/optgs.cpp) takes the step. It needs two files
-that LichtFeld does not ship: optgs.cpp's library, `liboptgs.so`, and an optgs model, a `.gguf` file. One script
-builds and installs both. Design, settings and results are in [optgs_strategies_plan.md](optgs_strategies_plan.md).
+that LichtFeld does not ship: optgs.cpp's library, `liboptgs.so`, and the optgs model, a `.gguf` file. One script
+builds the library and makes the model from optgs's released weights on Hugging Face. Design, settings and results are in [optgs_strategies_plan.md](optgs_strategies_plan.md).
 
 Linux with an NVIDIA GPU only. The setup was tested on Ubuntu 22.04 with an RTX 4090.
 
@@ -11,18 +11,16 @@ Linux with an NVIDIA GPU only. The setup was tested on Ubuntu 22.04 with an RTX 
 
 1. **Build LichtFeld** from this branch, as any LichtFeld checkout (the repository's README). optgs adds no build
    dependency: the library is loaded when a run asks for it.
-2. **Get access to optgs.cpp.** The repository is private: ask its owner to add you, then sign in with
-   `gh auth login` or add an SSH key to your GitHub account.
-3. **Get the model**, `l2s_joint.gguf` (10 MB), from a colleague who has it. See [The model](#the-model) to make it
-   yourself.
-4. **Run the script:**
+2. **Run the script:**
 
    ```bash
-   scripts/setup_optgs.sh --model /path/to/l2s_joint.gguf
+   scripts/setup_optgs.sh
    ```
 
-   It takes about a minute. It ends with `setup_optgs: ready`.
-5. **Train:**
+   The first run takes a few minutes, most of it downloading (184 MB of weights, about 1 GB of CPU-only PyTorch for
+   the conversion). It ends with `setup_optgs: ready`. While optgs.cpp is a private repository, you need access to it
+   and `gh auth login` first.
+3. **Train:**
 
    ```bash
    LichtFeld-Studio -d <dataset> -o <output> --optimizer optgs --strategy mcmc
@@ -35,28 +33,29 @@ Linux with an NVIDIA GPU only. The setup was tested on Ubuntu 22.04 with an RTX 
 
 | | |
 |---|---|
-| git, and access to optgs.cpp | step 2 above |
+| git, curl | |
 | CMake 3.25 or newer | Ubuntu 22.04's is 3.22: name a newer one with `CMAKE=/path/to/cmake scripts/setup_optgs.sh ...` |
 | nvcc 12 (the CUDA toolkit) on `PATH` | the one LichtFeld is built with |
 | a C++20 compiler, GCC 10 or newer | |
-| network access | optgs.cpp downloads its Slang compiler when it configures |
-| python3 | optional: the script uses it to check that the installed files load |
+| network access | GitHub (optgs.cpp), Hugging Face (the weights), PyPI and download.pytorch.org (the converter's environment); optgs.cpp also downloads its Slang compiler when it configures |
+| python3 with venv | to make the model (Ubuntu: `sudo apt install python3-venv`); not needed with `--model` |
 
 ## What the script does
 
 1. Clones optgs.cpp into `~/.lichtfeld/data/optgs/optgs.cpp` and checks out the commit this LichtFeld is tested with.
    The commit is pinned in the script, because LichtFeld refuses a library of another API version.
 2. Builds `liboptgs.so` with the native CUDA kernels, for this machine's GPU (read with `nvidia-smi`).
-3. Installs `~/.lichtfeld/data/optgs/liboptgs.so` (a link into the build) and `~/.lichtfeld/data/optgs/model.gguf`
-   (a copy of `--model`).
-4. Loads both, and checks the library's API version against the one LichtFeld expects.
+3. Installs `~/.lichtfeld/data/optgs/liboptgs.so`, a link into the build.
+4. Makes `~/.lichtfeld/data/optgs/model.gguf` with optgs.cpp's `tools/convert/get_model.sh`, unless one is installed
+   or given with `--model`: see [The model](#the-model).
+5. Loads both, and checks the library's API version against the one LichtFeld expects.
 
 Running it again updates the checkout and rebuilds what changed. Run it again after pulling a LichtFeld commit that
 changes the pinned commit, or after changing the GPU.
 
 | Option | |
 |---|---|
-| `--model FILE` | the model to install; default `$OPTGS_MODEL`. Without one, an installed model is kept |
+| `--model FILE` | install this model instead of making one; default `$OPTGS_MODEL`. Without either, an installed model is kept, else one is made |
 | `--ref COMMIT` | another optgs.cpp commit |
 | `--repo URL` | another place to clone optgs.cpp from; default `$OPTGS_CPP_REPO`, else GitHub |
 | `--dir DIR` | another install folder. LichtFeld does not look there: pass the paths as below |
@@ -79,14 +78,17 @@ refused.
 
 ## The model
 
-`l2s_joint.gguf` is optgs's released L2S checkpoint, converted for optgs.cpp. To convert it yourself, in the optgs
-(PyTorch) environment with `pip install gguf`:
+The model is not distributed as a `.gguf` file. It is made from optgs's released checkpoint on Hugging Face
+([`autonomousvision/learn2splat`](https://huggingface.co/autonomousvision/learn2splat), `joint/`) by optgs.cpp's
+converter. The script runs optgs.cpp's `tools/convert/get_model.sh`, which:
 
-```bash
-python ~/.lichtfeld/data/optgs/optgs.cpp/tools/convert/convert_optgs_to_gguf.py \
-    joint/checkpoints/epoch_7-step_150000.ckpt l2s_joint.gguf
-scripts/setup_optgs.sh --model l2s_joint.gguf
-```
+1. downloads the checkpoint at a pinned revision and checks its sha256;
+2. makes a CPU-only Python environment with PyTorch and gguf-py, once (set `OPTGS_PYTHON` to use your own Python
+   that has torch, gguf, pyyaml and numpy);
+3. converts the checkpoint, and compares the result with the reference model's sha256.
+
+Downloads and that environment are kept in `~/.cache/optgs`. No GPU is used. To remake the model, delete
+`~/.lichtfeld/data/optgs/model.gguf` and run the script again. optgs.cpp's README, section Model, has the details.
 
 The model was trained with spherical harmonics of degree 3, which is the only degree the optgs optimizer runs with.
 
@@ -95,8 +97,9 @@ The model was trained with spherical harmonics of degree 3, which is the only de
 What the script runs, for a setup it does not fit:
 
 ```bash
-git clone git@github.com:s-esposito/optgs.cpp.git && cd optgs.cpp
+git clone https://github.com/s-esposito/optgs.cpp.git && cd optgs.cpp
 git checkout <the commit named REF in scripts/setup_optgs.sh>
+tools/convert/get_model.sh l2s_joint.gguf
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPTGS_CUDA=ON -DOPTGS_BUILD_SHARED=ON -DOPTGS_BUILD_TESTS=OFF \
     -DCMAKE_CUDA_ARCHITECTURES=89-real    # 86-real for RTX 30xx, 80-real for A100, 90-real for H100
 cmake --build build --target optgs_shared
@@ -109,11 +112,13 @@ Then pass `--optgs-library optgs.cpp/build/liboptgs.so --optgs-model l2s_joint.g
 
 | Message | Cause and fix |
 |---|---|
-| `cannot clone s-esposito/optgs.cpp` | no access to the private repository, or not signed in: step 2 |
+| `cannot clone s-esposito/optgs.cpp` | while the repository is private: no access, or not signed in (`gh auth login`) |
+| `cannot make a venv` | install `python3-venv`, or set `OPTGS_PYTHON` to a Python with torch, gguf, pyyaml and numpy |
+| `cannot download https://huggingface.co/...` | no network access to Hugging Face; or pass a model with `--model` |
 | `CMake 3.25 or higher is required` | name a newer CMake with `CMAKE=...` |
 | a compile error with a conda environment active | conda's compilers are older than the prebuilt Slang needs: pass the system's, `-- -DCMAKE_C_COMPILER=/usr/bin/gcc -DCMAKE_CXX_COMPILER=/usr/bin/g++` |
 | `has API version N, LichtFeld expects M` | the library and LichtFeld are from different times: run the script again from this checkout |
-| `optgs optimizer: no model` | no model installed: run the script with `--model` |
+| `optgs optimizer: no model` | no model installed: run the script again |
 | `optgs optimizer: cannot load '...liboptgs.so'` | the build folder was moved or removed: run the script again |
 
 ## Tests
