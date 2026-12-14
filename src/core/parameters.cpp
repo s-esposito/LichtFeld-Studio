@@ -1038,6 +1038,7 @@ namespace lfs::core {
                                            {"densify_structure_weight", &opt.densify_structure_weight},
                                            {"color_variance_weight", &opt.color_variance_weight}})
                     f(std::string_view{prop}, *field, 0.0f);
+                f(std::string_view{"lambda_dssim"}, opt.lambda_dssim, 0.2f); // its loss: 0.8 L1 + 0.2 (1 - SSIM)
                 f(std::string_view{"sh_degree_interval"}, opt.sh_degree_interval, size_t{1});
                 // optgs's views per update, whichever optimizer `opt` names yet (the panel asks before switching).
                 visit_aligned_refinement(opt, opt.views_per_update > 0 ? opt.views_per_update

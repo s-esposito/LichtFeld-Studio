@@ -2,10 +2,12 @@
  * SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "core/cuda/sh_layout.cuh"
+#include "core/parameters.hpp"
 #include "core/splat_data.hpp"
 #include "core/tensor.hpp"
 #include "optimizer/adam_optimizer.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <gtest/gtest.h>
 #include <sstream>
@@ -146,4 +148,14 @@ TEST(AdamWithoutMoments, ACheckpointsMomentsAreDropped) {
         EXPECT_EQ(state->joint_bits, 0);
     }
     EXPECT_EQ(resumed.get_grad(ParamType::Means).shape()[0], 300u);
+}
+
+// optgs's model was trained on 0.8 L1 + 0.2 (1 - SSIM): choosing optgs sets the SSIM weight, MRNF's 0.22 included.
+TEST(OptgsSettings, SetTheSsimWeightTheModelWasTrainedWith) {
+    auto opt = lfs::core::param::OptimizationParameters::mrnf_defaults();
+    ASSERT_NE(opt.lambda_dssim, 0.2f);
+    const auto changes = lfs::core::param::apply_optgs_settings(opt);
+    EXPECT_EQ(opt.lambda_dssim, 0.2f);
+    EXPECT_TRUE(std::ranges::any_of(changes, [](const auto& c) { return c.prop == "lambda_dssim"; }));
+    EXPECT_TRUE(lfs::core::param::optgs_settings(opt).empty());
 }

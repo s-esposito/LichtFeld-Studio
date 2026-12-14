@@ -559,9 +559,9 @@ namespace lfs::core {
         // sparsity and the PPISP controller's distillation (which freezes the Gaussians in Adam's step) off, and SH
         // degree 3, the model's.
         [[nodiscard]] LFS_CORE_API std::vector<SettingChange> optgs_conflicts(const OptimizationParameters& opt);
-        // The settings its model was trained for that `opt` differs from: the image loss alone (no regularizers),
-        // every SH degree from the start, densification between two updates (align_refinement_to_updates,
-        // with optgs's views per update) and no crop-box damping of the step.
+        // The settings its model was trained for that `opt` differs from: the image loss alone (no regularizers) with
+        // its SSIM weight (0.2), every SH degree from the start, densification between two updates
+        // (align_refinement_to_updates, with optgs's views per update) and no crop-box damping of the step.
         [[nodiscard]] LFS_CORE_API std::vector<SettingChange> optgs_settings(const OptimizationParameters& opt);
         // Gives `opt` those settings; returns the ones it changed.
         LFS_CORE_API std::vector<SettingChange> apply_optgs_settings(OptimizationParameters& opt);
