@@ -172,6 +172,7 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 17c6bfe67 | Setup makes the model: optgs.cpp's `get_model.sh` downloads the released checkpoint from Hugging Face and converts it; no model to hand over | setup with no arguments in a fresh data folder: library built, model byte-identical to the reference (sha256 350fd87d), both load |
 | 62bdaaf10 | Default model `joint_resplat_v2` (Learn2Splat trained with the released ReSplat-Base initializer); `--checkpoint joint` for the paper's | setup in a fresh data folder with each: both byte-identical to their reference GGUF (e7f825c9, 350fd87d), both load; not yet trained with (GPU reserved) |
 | 429923608 | Panel: the Views per Update select writes its value (it raised AttributeError and stayed Auto) | new panel test fails before, passes after; panel and property tests 179 passed |
+| f503ae7e5 | Panel: the optgs Update Every Gaussian checkbox writes its value too (same AttributeError); properties with a binding still write through it | new panel test fails before, passes after; panel and property tests 180 passed |
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
 LichtFeld's default since 5fdd85508; B: every Gaussian, neighbours every 100 steps, `--optgs-all-rows`; until
