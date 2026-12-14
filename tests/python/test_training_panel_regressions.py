@@ -6,6 +6,7 @@ from importlib import import_module
 import json
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+import re
 import sys
 
 import pytest
@@ -2411,37 +2412,6 @@ def test_restored_control_echo_is_not_an_edit(
     assert params.writes == [(prop, changed)]
 
 
-def test_int_select_writes_a_property_read_by_name(training_panel_module, monkeypatch):
-    # Like lichtfeld.OptimizationParams: properties without an attribute binding are read
-    # through __getattr__ and written only through set().
-    class Params:
-        __slots__ = ("value", "writes")
-
-        def __init__(self):
-            self.value = 0
-            self.writes = []
-
-        def has_params(self):
-            return True
-
-        def __getattr__(self, name):
-            if name == "views_per_update":
-                return self.value
-            raise AttributeError(name)
-
-        def set(self, name, value):
-            self.writes.append((name, value))
-            self.value = value
-
-    params = Params()
-    monkeypatch.setattr(training_panel_module.lf, "optimization_params", lambda: params)
-    panel = training_panel_module.TrainingPanel()
-    panel._set_int_param("views_per_update", "8")
-    assert params.writes == [("views_per_update", 8)]
-    panel._set_int_param("views_per_update", "8")
-    assert params.writes == [("views_per_update", 8)]
-
-
 def test_checkbox_writes_a_property_read_by_name(training_panel_module, monkeypatch):
     class Params:
         __slots__ = ("value", "writes")
@@ -3280,8 +3250,13 @@ class _OptgsParams:
 
     def __init__(self, **values):
         self.values = {"optimizer": "adam", "sh_degree": 2, "use_depth_loss": True,
-                       "opacity_reg": 0.01, "refine_every": 100,
+                       "opacity_reg": 0.01, "refine_every": 100, "views_per_update": 0,
                        "optgs_library": "", "optgs_model": "", **values}
+
+    @property
+    def effective_views_per_update(self):
+        views = self.values["views_per_update"]
+        return views if views > 0 else (8 if self.values["optimizer"] == "optgs" else 1)
 
     def has_params(self):
         return True
@@ -3358,6 +3333,36 @@ def test_optgs_settings_show_in_the_panel_and_adam_restores_them(training_panel_
     assert params.values["sh_degree"] == 2 and params.values["use_depth_loss"] is True
     assert params.values["opacity_reg"] == 0.01
     assert params.values["refine_every"] == 200
+
+
+def test_views_per_update_shows_each_optimizers_default_and_switching_resets_it(
+    training_panel_module, monkeypatch, tmp_path
+):
+    params = _OptgsParams(sh_degree=3, use_depth_loss=False)
+    panel, _ = _optgs_panel(training_panel_module, monkeypatch, tmp_path, params)
+
+    panel._set_views_per_update("1")  # Adam's own: no edit
+    assert params.values["views_per_update"] == 0
+    panel._set_views_per_update("4")
+    assert params.effective_views_per_update == 4
+
+    panel._set_optimizer("optgs")
+    assert params.values["views_per_update"] == 0 and params.effective_views_per_update == 8
+    panel._set_views_per_update("8")  # optgs's own: no edit
+    assert params.values["views_per_update"] == 0
+    panel._set_views_per_update("2")
+    assert params.effective_views_per_update == 2
+
+    panel._set_optimizer("adam")
+    assert params.values["views_per_update"] == 0 and params.effective_views_per_update == 1
+
+
+def test_views_per_update_select_has_no_auto_entry():
+    rml = (Path(__file__).parent.parent.parent / "src" / "visualizer" / "gui" / "rmlui" / "resources"
+           / "training.rml").read_text(encoding="utf-8")
+    select = rml[rml.index('data-value="views_per_update_str"'):]
+    select = select[:select.index("</select>")]
+    assert re.findall(r'<option value="(\d+)"', select) == ["1", "2", "4", "8", "16", "32"]
 
 
 def test_optgs_remembers_the_library_and_model_chosen(training_panel_module, monkeypatch, tmp_path):

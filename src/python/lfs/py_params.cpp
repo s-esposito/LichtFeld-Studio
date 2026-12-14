@@ -1167,6 +1167,10 @@ namespace lfs::python {
                 "optgs_settings",
                 [](PyOptimizationParams& self) { return optgs_settings_dict(core::param::optgs_settings(self.params())); },
                 "The settings optgs's model was trained for that differ from these, as {property: value}")
+            .def_prop_ro(
+                "effective_views_per_update",
+                [](PyOptimizationParams& self) { return core::param::views_per_update(self.params()); },
+                "views_per_update, or the optimizer's own when 0: 1 for Adam, 8 for optgs")
             .def("reset", &PyOptimizationParams::reset, nb::arg("prop_id"),
                  "Reset property to default value")
             .def("properties", &PyOptimizationParams::properties,

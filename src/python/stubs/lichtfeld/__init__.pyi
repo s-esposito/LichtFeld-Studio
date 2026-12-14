@@ -2212,6 +2212,10 @@ class OptimizationParams:
     def optgs_settings(self) -> dict:
         """The settings optgs's model was trained for that differ from these, as {property: value}"""
 
+    @property
+    def effective_views_per_update(self) -> int:
+        """views_per_update, or the optimizer's own when 0: 1 for Adam, 8 for optgs"""
+
     def reset(self, prop_id: str) -> None:
         """Reset property to default value"""
 

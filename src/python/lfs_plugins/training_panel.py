@@ -499,7 +499,6 @@ class TrainingPanel(Panel):
         model.bind_func("label_optgs_model", lambda: tr("training.optgs.model"))
         model.bind_func("label_sh_degree", lambda: tr("training_params.sh_degree"))
         model.bind_func("label_views_per_update", lambda: tr("training.views_per_update"))
-        model.bind_func("label_views_per_update_auto", lambda: tr("training.views_per_update_auto"))
         model.bind_func(
             "label_depth_loss_mode", lambda: tr("training_params.depth_loss_mode")
         )
@@ -1050,8 +1049,8 @@ class TrainingPanel(Panel):
         )
         model.bind(
             "views_per_update_str",
-            lambda: str(p().views_per_update) if p() and p().has_params() else "0",
-            lambda v: self._set_int_param("views_per_update", v),
+            lambda: str(p().effective_views_per_update) if p() and p().has_params() else "1",
+            lambda v: self._set_views_per_update(v),
         )
         model.bind(
             "sh_degree_str",
@@ -2270,6 +2269,9 @@ class TrainingPanel(Panel):
         params = lf.optimization_params()
         if not params or not params.has_params() or val == params.optimizer:
             return
+        # Each optimizer starts at its own views per update (Adam 1, optgs 8), before optgs's
+        # settings align refinement to it.
+        params.set("views_per_update", 0)
         if val == "optgs":
             changes = {**params.optgs_conflicts(), **params.optgs_settings()}
             self._optgs_replaced = {prop: (params.get(prop), value) for prop, value in changes.items()}
@@ -2283,6 +2285,18 @@ class TrainingPanel(Panel):
             self._optgs_replaced = {}
         params.set("optimizer", val)
         self._refresh_strategy_values()
+
+    def _set_views_per_update(self, val_str):
+        """0 stores the optimizer's own; choosing the number it already resolves to is no edit."""
+        params = lf.optimization_params()
+        if not params or not params.has_params():
+            return
+        try:
+            value = int(val_str)
+        except (ValueError, TypeError):
+            return
+        if value != params.effective_views_per_update:
+            params.set("views_per_update", value)
 
     def _set_int_param(self, prop, val_str):
         params = lf.optimization_params()
