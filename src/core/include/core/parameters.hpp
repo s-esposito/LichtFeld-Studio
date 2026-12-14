@@ -346,6 +346,9 @@ namespace lfs::core {
             // The views whose gradients add up into each update; an iteration is still one view. 0: the optimizer's
             // own (views_per_update()): 1 for Adam, kOptgsViewsPerStep for optgs, whose model was trained on that.
             int views_per_update = 0;
+            // How the views of an update combine: "sum" (their gradients add up, as optgs's model was trained) or
+            // "mean" (divided by the views in the update).
+            std::string view_loss_reduction = "sum";
             // Empty: the environment variable, else what scripts/setup_optgs.sh installed (<data dir>/optgs).
             std::string optgs_library = ""; // liboptgs.so; $OPTGS_LIBRARY
             std::string optgs_model = "";   // the optgs model (.gguf); $OPTGS_MODEL

@@ -646,6 +646,13 @@ namespace lfs::core::param {
             .precision(0)
             .flags(PROP_NEEDS_RESTART)
             .all_strategies()
+            .string_prop(&OptimizationParameters::view_loss_reduction,
+                         "view_loss_reduction", "Combine Views", d.view_loss_reduction,
+                         "How the views of an update combine: sum (optgs's model was trained on it) or mean")
+            .locale("training.view_loss_reduction")
+            .tooltip("training.tooltip.view_loss_reduction")
+            .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
             .string_prop(&OptimizationParameters::optgs_library,
                          "optgs_library", "optgs Library", d.optgs_library,
                          "liboptgs.so for the optgs optimizer; empty: $OPTGS_LIBRARY, else the one scripts/setup_optgs.sh installed")

@@ -843,6 +843,7 @@ def test_auto_advanced_roster_and_exclusions_follow_declaration_order(lf):
         "strategy",
         "optimizer",
         "views_per_update",
+        "view_loss_reduction",
         "optgs_library",
         "optgs_model",
         "ppisp_controller_activation_step",

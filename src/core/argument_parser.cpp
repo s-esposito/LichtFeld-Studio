@@ -48,6 +48,7 @@ namespace lfs::core::args {
             OptimizationCliBinding{"--strategy", "strategy", String, false, "; legacy aliases: mnrf, lfs"},
             OptimizationCliBinding{"--optimizer", "optimizer", String},
             OptimizationCliBinding{"--views-per-update", "views_per_update", Integer},
+            OptimizationCliBinding{"--view-loss-reduction", "view_loss_reduction", String},
             OptimizationCliBinding{"--optgs-library", "optgs_library", String},
             OptimizationCliBinding{"--optgs-model", "optgs_model", String},
             OptimizationCliBinding{"--optgs-all-rows", "optgs_all_rows", Bool},
@@ -851,6 +852,7 @@ namespace {
             ::args::ValueFlag<std::string> strategy(training_group, "strategy", lfs::core::args::optimization_cli_help("--strategy"), {"strategy"});
             ::args::ValueFlag<std::string> optimizer(training_group, "optimizer", lfs::core::args::optimization_cli_help("--optimizer"), {"optimizer"});
             ::args::ValueFlag<int> views_per_update(training_group, "views_per_update", lfs::core::args::optimization_cli_help("--views-per-update"), {"views-per-update"});
+            ::args::ValueFlag<std::string> view_loss_reduction(training_group, "view_loss_reduction", lfs::core::args::optimization_cli_help("--view-loss-reduction"), {"view-loss-reduction"});
             ::args::ValueFlag<std::string> optgs_library(training_group, "optgs_library", lfs::core::args::optimization_cli_help("--optgs-library"), {"optgs-library"});
             ::args::ValueFlag<std::string> optgs_model(training_group, "optgs_model", lfs::core::args::optimization_cli_help("--optgs-model"), {"optgs-model"});
             ::args::Flag optgs_all_rows(training_group, "optgs_all_rows", lfs::core::args::optimization_cli_help("--optgs-all-rows"), {"optgs-all-rows"});
@@ -1829,6 +1831,7 @@ namespace {
                                         strategy_val = cli_option_present({"--strategy"}) ? std::optional<std::string>(::args::get(strategy)) : std::optional<std::string>(),
                                         optimizer_val = cli_option_present({"--optimizer"}) ? std::optional<std::string>(::args::get(optimizer)) : std::optional<std::string>(),
                                         views_per_update_val = cli_option_present({"--views-per-update"}) ? std::optional<int>(::args::get(views_per_update)) : std::optional<int>(),
+                                        view_loss_reduction_val = cli_option_present({"--view-loss-reduction"}) ? std::optional<std::string>(::args::get(view_loss_reduction)) : std::optional<std::string>(),
                                         optgs_library_val = cli_option_present({"--optgs-library"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_library)))) : std::optional<std::string>(),
                                         optgs_model_val = cli_option_present({"--optgs-model"}) ? std::optional<std::string>(lfs::core::path_to_utf8(absolute_input_path(::args::get(optgs_model)))) : std::optional<std::string>(),
                                         optgs_all_rows_flag = bool(optgs_all_rows),
@@ -2050,6 +2053,7 @@ namespace {
                 setVal(noise_infill_mesh_val, opt.noise_infill_mesh);
                 setVal(optimizer_val, opt.optimizer);
                 setVal(views_per_update_val, opt.views_per_update);
+                setVal(view_loss_reduction_val, opt.view_loss_reduction);
                 setVal(optgs_library_val, opt.optgs_library);
                 setVal(optgs_model_val, opt.optgs_model);
                 setFlag(optgs_all_rows_flag, opt.optgs_all_rows);
@@ -2238,6 +2242,7 @@ namespace {
                 note_opt("strategy", strategy_val.has_value());
                 note_opt("optimizer", optimizer_val.has_value());
                 note_opt("views_per_update", views_per_update_val.has_value());
+                note_opt("view_loss_reduction", view_loss_reduction_val.has_value());
                 note_opt("optgs_library", optgs_library_val.has_value());
                 note_opt("optgs_model", optgs_model_val.has_value());
                 note_opt("optgs_all_rows", optgs_all_rows_flag);

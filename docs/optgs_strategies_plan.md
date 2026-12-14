@@ -95,7 +95,13 @@ clone.
   view, and `AdamOptimizer` adds up the gradients of N iterations and updates at the last (iteration % N == N - 1),
   through optgs's step under optgs. 0, the default, is the optimizer's own: 1 for Adam, 8 for optgs, what its model
   was trained on. With N > 1 the fused backward+Adam path is off, MCMC's and MRNF's noise is added once per update,
-  and refinement is aligned to updates as above.
+  and refinement is aligned to updates as above. Refinement runs at a multiple of N, before that iteration's
+  step: only its own view's gradient is pending, the least the order (backward, refine, step) allows. The first
+  update of a run has N - 1 views, since iterations start at 1.
+- Combine Views (`--view-loss-reduction sum|mean`, `view_loss_reduction`): `sum` (default) gives the update the
+  gradients of its views added up, as optgs's model was trained (each view's loss a mean over pixels, summed over
+  the step's views); `mean` divides them by the views in the update. Temporal camera batches (views at one capture
+  time, one iteration each) always average within the batch.
 - GUI: the training panel has an Optimizer select (Adam, optgs) under Strategy; with optgs, the library and model
   (with file pickers filtered to `.so`/`.dll`/`.dylib` and `.gguf`, showing `$OPTGS_LIBRARY`/`$OPTGS_MODEL` or the
   installed files when unset) and the two step settings. They are structural: fixed once training starts.

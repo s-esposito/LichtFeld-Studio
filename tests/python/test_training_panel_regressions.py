@@ -3365,6 +3365,26 @@ def test_views_per_update_select_has_no_auto_entry():
     assert re.findall(r'<option value="(\d+)"', select) == ["1", "2", "4", "8", "16", "32"]
 
 
+def test_combine_views_select_sits_below_views_per_update_and_writes_its_value(
+    training_panel_module, monkeypatch, tmp_path
+):
+    rml = (Path(__file__).parent.parent.parent / "src" / "visualizer" / "gui" / "rmlui" / "resources"
+           / "training.rml").read_text(encoding="utf-8")
+    views = rml.index('data-value="views_per_update_str"')
+    combine = rml.index('data-value="view_loss_reduction"')
+    assert views < combine
+    assert rml[views:combine].count('class="setting-row"') == 1  # the next row
+    select = rml[combine:rml.index("</select>", combine)]
+    assert re.findall(r'<option value="(\w+)"', select) == ["sum", "mean"]
+
+    params = _OptgsParams(view_loss_reduction="sum")
+    panel, _ = _optgs_panel(training_panel_module, monkeypatch, tmp_path, params)
+    panel._set_view_loss_reduction("mean")
+    assert params.values["view_loss_reduction"] == "mean"
+    panel._set_view_loss_reduction("median")
+    assert params.values["view_loss_reduction"] == "mean"
+
+
 def test_optgs_remembers_the_library_and_model_chosen(training_panel_module, monkeypatch, tmp_path):
     from lfs_plugins import optgs_paths
 

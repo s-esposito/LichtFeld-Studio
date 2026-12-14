@@ -499,6 +499,9 @@ class TrainingPanel(Panel):
         model.bind_func("label_optgs_model", lambda: tr("training.optgs.model"))
         model.bind_func("label_sh_degree", lambda: tr("training_params.sh_degree"))
         model.bind_func("label_views_per_update", lambda: tr("training.views_per_update"))
+        model.bind_func("label_view_loss_reduction", lambda: tr("training.view_loss_reduction"))
+        model.bind_func("label_view_loss_reduction_sum", lambda: tr("training.view_loss_reduction_sum"))
+        model.bind_func("label_view_loss_reduction_mean", lambda: tr("training.view_loss_reduction_mean"))
         model.bind_func(
             "label_depth_loss_mode", lambda: tr("training_params.depth_loss_mode")
         )
@@ -1051,6 +1054,11 @@ class TrainingPanel(Panel):
             "views_per_update_str",
             lambda: str(p().effective_views_per_update) if p() and p().has_params() else "1",
             lambda v: self._set_views_per_update(v),
+        )
+        model.bind(
+            "view_loss_reduction",
+            lambda: p().view_loss_reduction if p() and p().has_params() else "sum",
+            lambda v: self._set_view_loss_reduction(v),
         )
         model.bind(
             "sh_degree_str",
@@ -2297,6 +2305,13 @@ class TrainingPanel(Panel):
             return
         if value != params.effective_views_per_update:
             params.set("views_per_update", value)
+
+    def _set_view_loss_reduction(self, value):
+        params = lf.optimization_params()
+        if not params or not params.has_params() or value not in ("sum", "mean"):
+            return
+        if value != params.view_loss_reduction:
+            params.set("view_loss_reduction", value)
 
     def _set_int_param(self, prop, val_str):
         params = lf.optimization_params()

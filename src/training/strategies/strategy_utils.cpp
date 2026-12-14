@@ -352,6 +352,7 @@ namespace lfs::training {
 
         auto optimizer = std::make_unique<AdamOptimizer>(splat_data, config);
         optimizer->set_views_per_update(lfs::core::param::views_per_update(params));
+        optimizer->set_average_views(params.view_loss_reduction == "mean");
 
         return optimizer;
     }

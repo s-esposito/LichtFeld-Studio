@@ -1117,6 +1117,8 @@ namespace lfs::core {
             if (views_per_update < 0 || views_per_update > 64)
                 return std::format("views_per_update must be 0 (the optimizer's own) to 64 (got {})",
                                    views_per_update);
+            if (view_loss_reduction != "sum" && view_loss_reduction != "mean")
+                return std::format("view_loss_reduction must be sum or mean (got '{}')", view_loss_reduction);
             if (optgs_knn_every < 1)
                 return std::format("optgs_knn_every must be at least 1 (got {})", optgs_knn_every);
             if (const auto sets = parse_eval_pixel_sets(eval_mask_report); !sets)

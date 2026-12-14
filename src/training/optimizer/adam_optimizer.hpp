@@ -166,6 +166,9 @@ namespace lfs::training {
         // fused backward+Adam path updates every view: with more than one, the caller must take the unfused one.
         void set_views_per_update(int views) { views_per_update_ = std::max(views, 1); }
         [[nodiscard]] int views_per_update() const { return views_per_update_; }
+        // --view-loss-reduction mean: the update divides the added-up gradients by the views in it (step() calls
+        // since the last update; the first update of a run or a resume can have fewer than views_per_update).
+        void set_average_views(bool average) { average_views_ = average; }
         [[nodiscard]] bool updates_at(int iteration) const {
             return iteration % views_per_update_ == views_per_update_ - 1;
         }
@@ -331,6 +334,8 @@ namespace lfs::training {
         bool last_step_zeroed_gradients_ = false;
         std::function<void(int)> external_step_;
         int views_per_update_ = 1;
+        bool average_views_ = false;
+        int views_in_update_ = 0;     // step() calls since the last update, this one included
         bool keep_gradients_ = false; // step() did not update (between views): zero_grad keeps the gradients
         bool stepped_ = true;
         // Per-primitive [N, 2] uint8 storage holding uint16_t last-update step

@@ -150,6 +150,44 @@ TEST(AdamWithoutMoments, ACheckpointsMomentsAreDropped) {
     EXPECT_EQ(resumed.get_grad(ParamType::Means).shape()[0], 300u);
 }
 
+// Several views per update: the gradients of each view add up until the update; with --view-loss-reduction mean the
+// update sees them divided by the views in it (fewer at the first update when it starts mid-group).
+class ViewLossReduction : public ::testing::TestWithParam<bool> {};
+
+TEST_P(ViewLossReduction, TheUpdateSeesTheSumOrTheMeanOfItsViews) {
+    using ParamType = lfs::training::ParamType;
+    const bool average = GetParam();
+    auto splat = create_adam_test_splat(16);
+    AdamConfig cfg;
+    cfg.moments = false;
+    AdamOptimizer opt(splat, cfg);
+    opt.allocate_gradients();
+    opt.set_views_per_update(4);
+    opt.set_average_views(average);
+    std::vector<float> seen;
+    opt.set_external_step([&](int) { seen.push_back(opt.get_grad(ParamType::Opacity).cpu().ptr<float>()[0]); });
+
+    // Iterations 2..11: the first update (at 3) has views 2 and 3, the next (at 7) views 4..7, then 8..11.
+    for (int iter = 2; iter <= 11; ++iter) {
+        auto& grad = opt.get_grad(ParamType::Opacity);
+        grad.add_(1.0f); // one view's gradient, added as the backward does
+        opt.step(iter);
+        opt.zero_grad(iter);
+    }
+    ASSERT_EQ(seen.size(), 3u);
+    if (average) {
+        EXPECT_FLOAT_EQ(seen[0], 1.0f);
+        EXPECT_FLOAT_EQ(seen[1], 1.0f);
+        EXPECT_FLOAT_EQ(seen[2], 1.0f);
+    } else {
+        EXPECT_FLOAT_EQ(seen[0], 2.0f);
+        EXPECT_FLOAT_EQ(seen[1], 4.0f);
+        EXPECT_FLOAT_EQ(seen[2], 4.0f);
+    }
+}
+
+INSTANTIATE_TEST_SUITE_P(SumAndMean, ViewLossReduction, ::testing::Bool());
+
 // optgs's model was trained on 0.8 L1 + 0.2 (1 - SSIM): choosing optgs sets the SSIM weight, MRNF's 0.22 included.
 TEST(OptgsSettings, SetTheSsimWeightTheModelWasTrainedWith) {
     auto opt = lfs::core::param::OptimizationParameters::mrnf_defaults();
