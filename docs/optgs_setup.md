@@ -56,6 +56,7 @@ changes the pinned commit, or after changing the GPU.
 | Option | |
 |---|---|
 | `--model FILE` | install this model instead of making one; default `$OPTGS_MODEL`. Without either, an installed model is kept, else one is made |
+| `--checkpoint NAME` | make the model from this checkpoint, `joint_resplat_v2` (default) or `joint`, replacing an installed one |
 | `--ref COMMIT` | another optgs.cpp commit |
 | `--repo URL` | another place to clone optgs.cpp from; default `$OPTGS_CPP_REPO`, else GitHub |
 | `--dir DIR` | another install folder. LichtFeld does not look there: pass the paths as below |
@@ -78,9 +79,16 @@ refused.
 
 ## The model
 
-The model is not distributed as a `.gguf` file. It is made from optgs's released checkpoint on Hugging Face
-([`autonomousvision/learn2splat`](https://huggingface.co/autonomousvision/learn2splat), `joint/`) by optgs.cpp's
-converter. The script runs optgs.cpp's `tools/convert/get_model.sh`, which:
+The model is not distributed as a `.gguf` file. It is made from one of Learn2Splat's released optimizer
+checkpoints on Hugging Face ([`autonomousvision/learn2splat`](https://huggingface.co/autonomousvision/learn2splat),
+CC-BY-4.0) by optgs.cpp's converter:
+
+| `--checkpoint` | |
+|---|---|
+| `joint_resplat_v2` (default) | "Learn2Splat (ReSplat-Base)", trained with the released ReSplat-Base initializer for sparse views; on dense views from SfM points it scores as `joint` does |
+| `joint` | the paper's checkpoint. The results in [optgs_strategies_plan.md](optgs_strategies_plan.md) were measured with it |
+
+Both have the same architecture and settings. The script runs optgs.cpp's `tools/convert/get_model.sh`, which:
 
 1. downloads the checkpoint at a pinned revision and checks its sha256;
 2. makes a CPU-only Python environment with PyTorch and gguf-py, once (set `OPTGS_PYTHON` to use your own Python
@@ -88,7 +96,7 @@ converter. The script runs optgs.cpp's `tools/convert/get_model.sh`, which:
 3. converts the checkpoint, and compares the result with the reference model's sha256.
 
 Downloads and that environment are kept in `~/.cache/optgs`. No GPU is used. To remake the model, delete
-`~/.lichtfeld/data/optgs/model.gguf` and run the script again. optgs.cpp's README, section Model, has the details.
+`~/.lichtfeld/data/optgs/model.gguf` and run the script again; `--checkpoint NAME` always remakes it. optgs.cpp's README, section Model, has the details.
 
 The model was trained with spherical harmonics of degree 3, which is the only degree the optgs optimizer runs with.
 
@@ -99,13 +107,13 @@ What the script runs, for a setup it does not fit:
 ```bash
 git clone https://github.com/s-esposito/optgs.cpp.git && cd optgs.cpp
 git checkout <the commit named REF in scripts/setup_optgs.sh>
-tools/convert/get_model.sh l2s_joint.gguf
+tools/convert/get_model.sh          # l2s_joint_resplat_v2.gguf
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOPTGS_CUDA=ON -DOPTGS_BUILD_SHARED=ON -DOPTGS_BUILD_TESTS=OFF \
     -DCMAKE_CUDA_ARCHITECTURES=89-real    # 86-real for RTX 30xx, 80-real for A100, 90-real for H100
 cmake --build build --target optgs_shared
 ```
 
-Then pass `--optgs-library optgs.cpp/build/liboptgs.so --optgs-model l2s_joint.gguf`, or set `$OPTGS_LIBRARY` and
+Then pass `--optgs-library optgs.cpp/build/liboptgs.so --optgs-model l2s_joint_resplat_v2.gguf`, or set `$OPTGS_LIBRARY` and
 `$OPTGS_MODEL`. Leave `liboptgs.so` in its build folder: it loads its Slang compiler from there.
 
 ## Problems

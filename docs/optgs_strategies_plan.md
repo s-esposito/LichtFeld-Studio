@@ -3,6 +3,8 @@
 Status: implemented. `--optimizer optgs` runs with `--strategy mcmc`, `igs+` and `mrnf`. What was done and the
 results are in section 5; the change log of the later performance work is at its end.
 Setting it up (the library and the model) is in [optgs_setup.md](optgs_setup.md).
+The results below were measured with the paper's checkpoint, `joint`; the setup now makes `joint_resplat_v2` by
+default (same architecture, trained with another sparse-view initializer).
 
 ## 1. What has to change, and where
 

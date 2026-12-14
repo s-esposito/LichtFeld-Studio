@@ -9,20 +9,23 @@ set -euo pipefail
 
 # The optgs.cpp commit LichtFeld is tested with. Its OPTGS_API_VERSION must equal kApiVersion in
 # src/training/optimizer/optgs_library.hpp: change both together.
-REF=512eb3ed65c55a2b5df3c5c88b31ab07e42003f2
+REF=fb1f71921d129035db29f4717157a04962416245
 REPO=${OPTGS_CPP_REPO:-}
 GITHUB_REPO=s-esposito/optgs.cpp
 DIR=${LFS_HOME:-$HOME/.lichtfeld}/data/optgs
 MODEL=${OPTGS_MODEL:-}
+CHECKPOINT=joint_resplat_v2
 CMAKE=${CMAKE:-cmake} # 3.25 or newer
 CMAKE_ARGS=()
 
 usage() {
     cat <<EOF
-Usage: $(basename "$0") [--model FILE.gguf] [--ref COMMIT] [--repo URL] [--dir DIR] [-- CMAKE_ARGS...]
+Usage: $(basename "$0") [--model FILE.gguf | --checkpoint NAME] [--ref COMMIT] [--repo URL] [--dir DIR] [-- CMAKE_ARGS...]
 
   --model FILE  install this model (.gguf) instead of making one; default \$OPTGS_MODEL. Without either, a model
                 already installed is kept, else one is made from Hugging Face (needs python3, about 1.2 GB once)
+  --checkpoint NAME  the Learn2Splat checkpoint to make the model from: joint_resplat_v2 (default) or joint (the
+                paper's); replaces an installed model
   --ref COMMIT  the optgs.cpp commit to build (default: ${REF:0:8})
   --repo URL    where to clone optgs.cpp from (default: \$OPTGS_CPP_REPO, else github.com/$GITHUB_REPO)
   --dir DIR     where to install (default: $DIR, where LichtFeld looks)
@@ -35,6 +38,7 @@ EOF
 while [[ $# -gt 0 ]]; do
     case $1 in
     --model) MODEL=$2 && shift 2 ;;
+    --checkpoint) CHECKPOINT=$2 && FORCE_MODEL=1 && shift 2 ;;
     --ref) REF=$2 && shift 2 ;;
     --repo) REPO=$2 && shift 2 ;;
     --dir) DIR=$2 && shift 2 ;;
@@ -87,8 +91,8 @@ command -v ninja >/dev/null && [[ ! -f $SRC/build/CMakeCache.txt ]] && CMAKE_ARG
 ln -sfn "$SRC/build/liboptgs.so" "$DIR/liboptgs.so"
 if [[ -n $MODEL ]]; then
     cp "$MODEL" "$DIR/model.gguf"
-elif [[ ! -f $DIR/model.gguf ]]; then
-    "$SRC/tools/convert/get_model.sh" "$DIR/model.gguf.part" ||
+elif [[ ! -f $DIR/model.gguf || -n ${FORCE_MODEL:-} ]]; then
+    "$SRC/tools/convert/get_model.sh" --checkpoint "$CHECKPOINT" "$DIR/model.gguf.part" ||
         die "cannot make the model (see above); or pass one with --model FILE.gguf"
     mv "$DIR/model.gguf.part" "$DIR/model.gguf"
 fi
