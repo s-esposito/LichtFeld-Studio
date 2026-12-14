@@ -131,6 +131,8 @@ For building from source and platform-specific notes, see the
 contributor setup and test commands in the repo-local
 [source build guide](docs/building_and_distribution.md).
 
+This fork adds a learned optimizer, optgs (`--optimizer optgs`): see [its setup](docs/optgs_setup.md).
+
 Current project notes:
 
 - Windows is the primary prebuilt distribution target today

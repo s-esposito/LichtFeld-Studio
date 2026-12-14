@@ -2,6 +2,7 @@
 
 Status: implemented. `--optimizer optgs` runs with `--strategy mcmc`, `igs+` and `mrnf`. What was done and the
 results are in section 5; the change log of the later performance work is at its end.
+Setting it up (the library and the model) is in [optgs_setup.md](optgs_setup.md).
 
 ## 1. What has to change, and where
 
@@ -61,7 +62,7 @@ clone.
 ## 5. What was done, and results
 
 - `RowMap` gained `grow_to`, `mark_children`, `seed`, `select` and the opacity-moments flag (`split` is `grow_to` plus
-  the existing `relocate`); 10 unit tests in `tests/test_row_map.cpp`. `IStrategy::set_row_map` replaces the
+  the existing `relocate`); unit tests in `tests/test_row_map.cpp`. `IStrategy::set_row_map` replaces the
   `dynamic_cast<MCMC*>`.
 - Refines on step boundaries: with several views per update (8 under optgs), `refine_every` is rounded to a multiple
   of them and `stop_refine` floored to one, so a refine (which runs at the start of an iteration) never meets a
@@ -94,14 +95,17 @@ clone.
   was trained on. With N > 1 the fused backward+Adam path is off, MCMC's and MRNF's noise is added once per update,
   and refinement is aligned to updates as above.
 - GUI: the training panel has an Optimizer select (Adam, optgs) under Strategy; with optgs, the library and model
-  (with file pickers filtered to `.so`/`.dll`/`.dylib` and `.gguf`, showing `$OPTGS_LIBRARY`/`$OPTGS_MODEL` when
-  unset) and the two step settings. They are structural: fixed once training starts.
+  (with file pickers filtered to `.so`/`.dll`/`.dylib` and `.gguf`, showing `$OPTGS_LIBRARY`/`$OPTGS_MODEL` or the
+  installed files when unset) and the two step settings. They are structural: fixed once training starts.
 - Choosing optgs in the panel: a dialog lists the settings it cannot run with (depth/normal loss, GUT, sparsity, the
   PPISP controller's distillation, SH degree) and changes them on confirmation; the settings it was trained for
   (regularizers off, SH interval 1, refinement aligned, no crop damping) are written into the panel, and switching back
   to Adam restores each one not edited since. The library and model chosen with Browse are remembered
   (`optgs.json` in the data folder) and filled in when optgs is chosen with them unset. The status bar shows
   "(Strategy/3DGS, optgs)".
+- Setup: `scripts/setup_optgs.sh` builds optgs.cpp at a pinned commit for the machine's GPU and installs
+  `liboptgs.so` and the model under `<data folder>/optgs`; with no path and no environment variable set, the loader
+  uses those ([optgs_setup.md](optgs_setup.md)).
 
 Garden 4x, 16000 views, from `init.ply`, LichtFeld's eval:
 
@@ -162,6 +166,7 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 9c731fd8c | API v6 (setting A optgs.cpp's default); LichtFeld sets both fields, keeping B by default and A with --optgs-active-only | MCMC B 25.48, 197 s, 3700 MiB |
 | 5fdd85508 | Setting A LichtFeld's default too (user's choice, after the A/B runs below): `optgs_active_only` renamed `optgs_all_rows` as in optgs.cpp, `--optgs-all-rows` for B | MCMC 25.09, IGS+ 25.26, MRNF 26.08, 170 to 172 s |
 | 4a0a8be3a | Review: the external step returns nothing; deleted rows kept dead by a masked fill (no GPU sync per step); one AdamOptimizer helper for the per-row resets; stubs for the panel's optgs calls | same runs as above |
+| 1edbc22b7 | Setup in one command: `scripts/setup_optgs.sh` builds and installs the library and the model; the loader finds them with no path set | script run in a fresh data folder (build 30 s), then MCMC 2000 iterations with no optgs path: 24.21 dB |
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
 LichtFeld's default since 5fdd85508; B: every Gaussian, neighbours every 100 steps, `--optgs-all-rows`; until
