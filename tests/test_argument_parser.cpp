@@ -2350,6 +2350,75 @@ TEST(ArgumentParserTest, TrainingParsesBackgroundModeSkybox) {
     EXPECT_FALSE(parsed_removed.has_value());
 }
 
+// Catches a default that drops the exported sky shell, an opt-out that does not reach the
+// trained parameters or their serialized form, and a parser that accepts both flags at once.
+TEST(ArgumentParserTest, ExportSkyShellDefaultsOnAndOptOutSurvivesSerialization) {
+    const auto data = make_test_path("lfs_arg_parser_export_shell_data");
+    const auto out = make_test_path("lfs_arg_parser_export_shell_output");
+    EXPECT_TRUE(lfs::core::param::OptimizationParameters{}.export_sky_shell);
+    const auto parse = [&](const std::vector<const char*>& flags) {
+        std::vector<const char*> argv = {"LichtFeld-Studio", "--headless", "--data-path", data.c_str(),
+                                         "--output-path", out.c_str(), "--bg-mode", "skysphere"};
+        argv.insert(argv.end(), flags.begin(), flags.end());
+        return lfs::core::args::parse_args_and_params(static_cast<int>(argv.size()), argv.data());
+    };
+    const std::pair<std::vector<const char*>, bool> cases[] = {
+        {{}, true},
+        {{"--export-sky-shell"}, true},
+        {{"--no-export-sky-shell"}, false}};
+    for (const auto& [flags, expected] : cases) {
+        const auto parsed = parse(flags);
+        ASSERT_TRUE(parsed) << parsed.error();
+        const auto& opt = (*parsed)->optimization;
+        EXPECT_EQ(opt.export_sky_shell, expected);
+        EXPECT_EQ(opt.to_json().at("export_sky_shell"), expected);
+    }
+    const auto conflict = parse({"--export-sky-shell", "--no-export-sky-shell"});
+    ASSERT_FALSE(conflict);
+    EXPECT_NE(conflict.error().find("mutually exclusive"), std::string::npos);
+    EXPECT_NE(lfs::core::args::optimization_cli_help("--no-export-sky-shell").find("Disable"), std::string::npos);
+}
+
+TEST(ArgumentParserTest, MaxElongationRatioFlagDefaultsValidationAndJson) {
+    const auto data = make_test_path("lfs_arg_parser_elongation_data");
+    const auto out = make_test_path("lfs_arg_parser_elongation_output");
+    EXPECT_FLOAT_EQ(lfs::core::param::OptimizationParameters::mcmc_defaults().max_elongation_ratio, 0.0f);
+    EXPECT_FLOAT_EQ(lfs::core::param::OptimizationParameters::igs_plus_defaults().max_elongation_ratio, 0.0f);
+    EXPECT_FLOAT_EQ(lfs::core::param::OptimizationParameters::mrnf_defaults().max_elongation_ratio, 25.0f);
+    EXPECT_FLOAT_EQ(lfs::core::param::OptimizationParameters::lidar_defaults().max_elongation_ratio, 5.0f);
+    EXPECT_FLOAT_EQ(lfs::core::param::OptimizationParameters::lidar_defaults("mcmc").max_elongation_ratio, 0.0f);
+    EXPECT_FLOAT_EQ(lfs::core::param::OptimizationParameters::lidar_defaults("igs+").max_elongation_ratio, 0.0f);
+
+    const auto parse = [&](const std::vector<const char*>& flags) {
+        std::vector<const char*> argv = {"LichtFeld-Studio", "--headless", "--data-path", data.c_str(),
+                                         "--output-path", out.c_str()};
+        argv.insert(argv.end(), flags.begin(), flags.end());
+        return lfs::core::args::parse_args_and_params(static_cast<int>(argv.size()), argv.data());
+    };
+
+    {
+        const auto parsed = parse({"--max-elongation-ratio", "6.0"});
+        ASSERT_TRUE(parsed) << parsed.error();
+        const auto& opt = (*parsed)->optimization;
+        EXPECT_FLOAT_EQ(opt.max_elongation_ratio, 6.0f);
+        EXPECT_NEAR(opt.to_json().at("max_elongation_ratio").get<float>(), 6.0f, 1e-6f);
+    }
+    for (const char* disabled : {"0", "0.5", "1.0"}) {
+        const auto parsed = parse({"--max-elongation-ratio", disabled});
+        ASSERT_TRUE(parsed) << parsed.error();
+        EXPECT_FLOAT_EQ((*parsed)->optimization.max_elongation_ratio, std::stof(disabled));
+    }
+    {
+        const auto parsed = parse({"--max-elongation-ratio", "100.0"});
+        ASSERT_TRUE(parsed) << parsed.error();
+        EXPECT_FLOAT_EQ((*parsed)->optimization.max_elongation_ratio, 100.0f);
+    }
+    for (const char* bad : {"-2.0", "150.0"}) {
+        const auto parsed = parse({"--max-elongation-ratio", bad});
+        EXPECT_FALSE(parsed) << "expected rejection for max_elongation_ratio=" << bad;
+    }
+}
+
 TEST(ArgumentParserTest, TrainingDepthCoherenceRegDefaultOverrideAndValidation) {
     const auto data_path = make_test_path("lfs_arg_parser_depth_coh_data");
     const auto output_path = make_test_path("lfs_arg_parser_depth_coh_output");

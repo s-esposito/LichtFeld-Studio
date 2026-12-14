@@ -385,12 +385,14 @@ namespace lfs::core {
             float flat_init_ratio = 0.05f;                                   // Initial normal-to-tangent scale ratio (s_min / s_tan)
             float flat_init_tangent_scale = 1.0f;                            // Multiplier on kNN tangent scale during flat init
             float max_flatness_ratio = 0.0f;                                 // Upper cap on s_min / s_mid enforced during training (0 disables)
+            float max_elongation_ratio = 0.0f;                               // Upper cap on s_max / s_mid enforced during training (<= 1 disables, > 1 active; derives non-planar s_min / s_mid wafer floor: clamp(max_flatness_ratio, 0, 0.5) when planarity-gated, else 1 / (2.5 * max_elongation_ratio))
             bool use_lidar_priors = false;                                   // Project seed LiDAR surfel cloud on GPU for metric depth & normal supervision
 
             // Mip filter (anti-aliasing)
             bool mip_filter = false;
 
             // Background settings for training
+            bool export_sky_shell = true;
             BackgroundMode bg_mode = BackgroundMode::SolidColor; // Which background mode to use
             std::array<float, 3> bg_color = {0.0f, 0.0f, 0.0f};  // RGB background color [0-1]
             std::filesystem::path bg_image_path = {};            // Custom background image path

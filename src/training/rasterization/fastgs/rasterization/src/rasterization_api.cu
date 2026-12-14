@@ -660,6 +660,8 @@ namespace fast_lfs::rasterization {
             LFS_VALIDATE_CUDA_DEVICE_POINTER_OPTIONAL(depth_coherence.depth_map, "depth_coherence.depth_map");
             LFS_VALIDATE_CUDA_DEVICE_POINTER_OPTIONAL(depth_coherence.lidar_depth_map, "depth_coherence.lidar_depth_map");
             LFS_VALIDATE_CUDA_DEVICE_POINTER_OPTIONAL(depth_coherence.lidar_solid_depth_map, "depth_coherence.lidar_solid_depth_map");
+            LFS_VALIDATE_CUDA_DEVICE_POINTER_OPTIONAL(depth_coherence.lidar_band_depth_map, "depth_coherence.lidar_band_depth_map");
+            LFS_VALIDATE_CUDA_DEVICE_POINTER_OPTIONAL(depth_coherence.valid_pixel_mask, "depth_coherence.valid_pixel_mask");
             LFS_VALIDATE_CUDA_DEVICE_POINTER_OPTIONAL(depth_coherence.lidar_solid_band_mask, "depth_coherence.lidar_solid_band_mask");
         } catch (const std::exception& e) {
             release_forward_context(forward_ctx);
@@ -712,7 +714,8 @@ namespace fast_lfs::rasterization {
                 if (grad_depth_ptr != nullptr ||
                     (depth_coherence.weight > 0.0f && depth_coherence.depth_map != nullptr) ||
                     (depth_coherence.lidar_los_weight > 0.0f && depth_coherence.lidar_depth_map != nullptr) ||
-                    (depth_coherence.lidar_solid_weight > 0.0f && depth_coherence.lidar_solid_depth_map != nullptr))
+                    (depth_coherence.lidar_solid_weight > 0.0f && depth_coherence.lidar_solid_depth_map != nullptr) ||
+                    (depth_coherence.lidar_band_weight > 0.0f && depth_coherence.lidar_band_depth_map != nullptr))
                     grad_depth_helper = reinterpret_cast<float*>(take(sizeof(float)));
                 grad_opacity_helper = reinterpret_cast<float*>(take(sizeof(float)));
                 grad_color_helper = reinterpret_cast<float*>(take(3 * sizeof(float)));

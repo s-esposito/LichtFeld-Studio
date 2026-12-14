@@ -31,8 +31,12 @@ namespace lfs::training {
             const int py = static_cast<int>(idx / static_cast<size_t>(cam.width));
             ray_lut[idx] = compute_unit_camera_ray(cam, px, py);
             zbuf_solid_u32[idx] = kFltMaxBits;
-            zbuf_porous_u32[idx] = kFltMaxBits;
-            zbuf_porous_far_u32[idx] = 0u;
+            if (zbuf_porous_u32 != nullptr) {
+                zbuf_porous_u32[idx] = kFltMaxBits;
+            }
+            if (zbuf_porous_far_u32 != nullptr) {
+                zbuf_porous_far_u32[idx] = 0u;
+            }
             if (visual_barrier_u8 != nullptr) {
                 visual_barrier_u8[idx] = 0u;
             }
@@ -105,6 +109,10 @@ namespace lfs::training {
             if (i >= num_points)
                 return;
 
+            const uint8_t pstate = point_solid[i];
+            if (pstate == kSolidTransient || (pstate == kSolidPorous && zbuf_porous_u32 == nullptr))
+                return;
+
             const float px_w = positions[i * 3 + 0];
             const float py_w = positions[i * 3 + 1];
             const float pz_w = positions[i * 3 + 2];
@@ -122,9 +130,6 @@ namespace lfs::training {
             if (!project_camera_point(cam, p_c, u, v))
                 return;
 
-            const uint8_t pstate = point_solid[i];
-            if (pstate == kSolidTransient)
-                return;
             const float proj_denom = (cam.model == static_cast<int>(::CameraModelType::PINHOLE))
                                          ? fmaxf(p_c.z, cam.min_depth)
                                          : dist_c;
@@ -301,7 +306,7 @@ namespace lfs::training {
 
             const uint32_t s_bits = zbuf_solid_u32[idx];
             const float d_solid = (s_bits == kFltMaxBits) ? 0.0f : __uint_as_float(s_bits);
-            const uint32_t p_bits = zbuf_porous_u32[idx];
+            const uint32_t p_bits = (zbuf_porous_u32 != nullptr) ? zbuf_porous_u32[idx] : kFltMaxBits;
             const float d_porous = (p_bits == kFltMaxBits) ? 0.0f : __uint_as_float(p_bits);
 
             bool has_all_solid_neighbors = (d_solid > 0.25f) && (min_h[idx] > 0.25f);
@@ -365,6 +370,10 @@ namespace lfs::training {
                 solid_interior = planar_ok;
             }
 
+            if (fg_render_mask_out == nullptr) {
+                solid_depth_out[idx] = solid_interior ? d_solid : 0.0f;
+                return;
+            }
             if (solid_interior) {
                 const bool behind_porous =
                     (d_porous > 0.25f) && (d_porous < d_solid - fmaxf(0.06f, 0.025f * d_solid));
@@ -1816,6 +1825,191 @@ namespace lfs::training {
             solid_depth_out.ptr<float>());
         LFS_CUDA_LAUNCH_CHECK(stream, "training.lidar_prior.solid_label_finalize");
         return true;
+    }
+
+    bool LidarPriorProjector::project_solid_depth_only(const core::Camera& cam,
+                                                       const int width,
+                                                       const int height,
+                                                       core::Tensor& solid_depth_out,
+                                                       cudaStream_t stream,
+                                                       const int tile_x_offset,
+                                                       const int tile_y_offset) {
+        if (!has_solid_field() || !point_solid_.is_valid() || count_ == 0 || width <= 0 || height <= 0)
+            return false;
+        const float* w2c = cam.world_view_transform_ptr();
+        if (w2c == nullptr)
+            return false;
+
+        stream = stream ? stream : core::getCurrentCUDAStream();
+        ensure_work_buffers(width, height, stream);
+
+        const size_t H = static_cast<size_t>(height);
+        const size_t W = static_cast<size_t>(width);
+        const size_t num_pixels = H * W;
+        if (!solid_depth_out.is_valid() || solid_depth_out.ndim() != 2 ||
+            solid_depth_out.shape()[0] != H || solid_depth_out.shape()[1] != W ||
+            solid_depth_out.device() != core::Device::CUDA || solid_depth_out.dtype() != core::DataType::Float32) {
+            solid_depth_out = core::Tensor::empty({H, W}, core::Device::CUDA, core::DataType::Float32);
+        }
+        solid_depth_out.set_stream(stream);
+
+        const ProjectorCameraParams cp = build_camera_params(
+            cam, width, height, tile_x_offset, tile_y_offset, config_, /*oriented_normals=*/false);
+        const int pixel_blocks = static_cast<int>((num_pixels + kThreads - 1) / kThreads);
+        const int point_blocks = static_cast<int>((count_ + kThreads - 1) / kThreads);
+        auto* zbuf_solid = reinterpret_cast<uint32_t*>(zbuf_u32_.ptr<int32_t>());
+        auto* ray_ptr = reinterpret_cast<float4*>(ray_lut_.ptr<float>());
+
+        build_ray_lut_and_clear_solid_zbuf_kernel<<<pixel_blocks, kThreads, 0, stream>>>(
+            cp, ray_ptr, zbuf_solid, nullptr, nullptr, nullptr);
+        LFS_CUDA_LAUNCH_CHECK(stream, "training.lidar_prior.solid_depth_clear");
+
+        splat_solid_and_porous_zbuf_kernel<<<point_blocks, kThreads, 0, stream>>>(
+            positions_.ptr<float>(), normals_.ptr<float>(), radii_.ptr<float>(),
+            planarity_.is_valid() ? planarity_.ptr<float>() : nullptr,
+            point_solid_.ptr<uint8_t>(), count_, w2c, cp, ray_ptr,
+            zbuf_solid, nullptr, nullptr);
+        LFS_CUDA_LAUNCH_CHECK(stream, "training.lidar_prior.solid_depth_splat");
+
+        const int r_e = std::clamp(cp.erosion_px + 1, 2, 4);
+        solid_minmax_h_kernel<<<pixel_blocks, kThreads, 0, stream>>>(
+            zbuf_solid, solid_min_h_.ptr<float>(), solid_max_h_.ptr<float>(), width, height, r_e);
+        LFS_CUDA_LAUNCH_CHECK(stream, "training.lidar_prior.solid_depth_minmax_h");
+
+        finalize_solid_labels_kernel<<<pixel_blocks, kThreads, 0, stream>>>(
+            zbuf_solid, nullptr, nullptr,
+            solid_min_h_.ptr<float>(), solid_max_h_.ptr<float>(),
+            ray_ptr, w2c, cp, r_e, /*r_hole=*/0, 0.0f, -1.0f, 0.0f,
+            nullptr, nullptr,
+            nullptr, nullptr, nullptr,
+            solid_depth_out.ptr<float>());
+        LFS_CUDA_LAUNCH_CHECK(stream, "training.lidar_prior.solid_depth_finalize");
+        return true;
+    }
+
+    namespace {
+        __global__ void apply_ignore_mask_to_sky_and_seal_maps_kernel(
+            const float* __restrict__ mask_f32,
+            const uint8_t* __restrict__ mask_u8,
+            const bool* __restrict__ mask_bool,
+            const bool segment_and_ignore,
+            const size_t num_pixels,
+            uint8_t* __restrict__ fg_bwd_mask,
+            float* __restrict__ seal_depth,
+            float* __restrict__ solid_depth) {
+            const size_t idx = static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+            if (idx >= num_pixels)
+                return;
+            constexpr float kKeepMin = 250.5f / 255.0f;
+            bool ignored = false;
+            if (mask_f32 != nullptr) {
+                const float v = mask_f32[idx];
+                ignored = segment_and_ignore ? !(v > kKeepMin) : !(v >= 0.5f);
+            } else if (mask_u8 != nullptr) {
+                const uint8_t v = mask_u8[idx];
+                ignored = segment_and_ignore ? (v <= 250u) : (v == 0u);
+            } else if (mask_bool != nullptr) {
+                ignored = !mask_bool[idx];
+            } else {
+                return;
+            }
+            if (!ignored)
+                return;
+            if (fg_bwd_mask != nullptr)
+                fg_bwd_mask[idx] = 255u;
+            if (seal_depth != nullptr)
+                seal_depth[idx] = 0.0f;
+            if (solid_depth != nullptr)
+                solid_depth[idx] = 0.0f;
+        }
+    } // namespace
+
+    void LidarPriorProjector::apply_ignore_mask_to_sky_and_seal_maps(const core::Tensor& mask,
+                                                                     const bool segment_and_ignore,
+                                                                     core::Tensor* fg_bwd_mask,
+                                                                     core::Tensor* seal_depth,
+                                                                     core::Tensor* solid_depth,
+                                                                     cudaStream_t stream) {
+        if (!mask.is_valid() || mask.numel() == 0)
+            return;
+        stream = stream ? stream : core::getCurrentCUDAStream();
+        core::Tensor m = mask;
+        if (m.ndim() == 3 && m.shape()[0] == 1)
+            m = m.squeeze(0);
+        if (m.ndim() != 2) {
+            LOG_WARN("apply_ignore_mask_to_sky_and_seal_maps: ignoring mask with unsupported ndim=%zu",
+                     m.ndim());
+            return;
+        }
+        if (m.device() != core::Device::CUDA) {
+            const core::CUDAStreamGuard guard(stream);
+            m = m.cuda();
+        }
+        if (!m.is_contiguous()) {
+            const core::CUDAStreamGuard guard(stream);
+            m = m.contiguous();
+        }
+        m.sync_to_stream(stream);
+        const size_t H = m.shape()[0];
+        const size_t W = m.shape()[1];
+        const size_t num_pixels = H * W;
+        if (num_pixels == 0)
+            return;
+
+        uint8_t* fg_ptr = nullptr;
+        if (fg_bwd_mask != nullptr && fg_bwd_mask->is_valid()) {
+            if (fg_bwd_mask->device() == core::Device::CUDA &&
+                fg_bwd_mask->dtype() == core::DataType::UInt8 &&
+                fg_bwd_mask->is_contiguous() &&
+                fg_bwd_mask->ndim() == 2 &&
+                fg_bwd_mask->shape()[0] == H && fg_bwd_mask->shape()[1] == W) {
+                fg_bwd_mask->sync_to_stream(stream);
+                fg_ptr = fg_bwd_mask->ptr<uint8_t>();
+            } else {
+                LOG_WARN("apply_ignore_mask_to_sky_and_seal_maps: skipping fg_bwd_mask due to layout/shape mismatch");
+            }
+        }
+        float* seal_ptr = nullptr;
+        if (seal_depth != nullptr && seal_depth->is_valid()) {
+            if (seal_depth->device() == core::Device::CUDA &&
+                seal_depth->dtype() == core::DataType::Float32 &&
+                seal_depth->is_contiguous() &&
+                seal_depth->ndim() == 2 &&
+                seal_depth->shape()[0] == H && seal_depth->shape()[1] == W) {
+                seal_depth->sync_to_stream(stream);
+                seal_ptr = seal_depth->ptr<float>();
+            } else {
+                LOG_WARN("apply_ignore_mask_to_sky_and_seal_maps: skipping seal_depth due to layout/shape mismatch");
+            }
+        }
+        float* solid_ptr = nullptr;
+        if (solid_depth != nullptr && solid_depth->is_valid()) {
+            if (solid_depth->device() == core::Device::CUDA &&
+                solid_depth->dtype() == core::DataType::Float32 &&
+                solid_depth->is_contiguous() &&
+                solid_depth->ndim() == 2 &&
+                solid_depth->shape()[0] == H && solid_depth->shape()[1] == W) {
+                solid_depth->sync_to_stream(stream);
+                solid_ptr = solid_depth->ptr<float>();
+            } else {
+                LOG_WARN("apply_ignore_mask_to_sky_and_seal_maps: skipping solid_depth due to layout/shape mismatch");
+            }
+        }
+        if (fg_ptr == nullptr && seal_ptr == nullptr && solid_ptr == nullptr)
+            return;
+
+        const float* mf = (m.dtype() == core::DataType::Float32) ? m.ptr<float>() : nullptr;
+        const uint8_t* mu = (m.dtype() == core::DataType::UInt8) ? m.ptr<uint8_t>() : nullptr;
+        const bool* mb = (m.dtype() == core::DataType::Bool) ? m.ptr<bool>() : nullptr;
+        if (mf == nullptr && mu == nullptr && mb == nullptr) {
+            LOG_WARN("apply_ignore_mask_to_sky_and_seal_maps: skipping mask with unsupported dtype");
+            return;
+        }
+
+        const int blocks = static_cast<int>((num_pixels + kThreads - 1) / kThreads);
+        apply_ignore_mask_to_sky_and_seal_maps_kernel<<<blocks, kThreads, 0, stream>>>(
+            mf, mu, mb, segment_and_ignore, num_pixels, fg_ptr, seal_ptr, solid_ptr);
+        LFS_CUDA_LAUNCH_CHECK(stream, "training.lidar_prior.apply_ignore_mask");
     }
 
 } // namespace lfs::training

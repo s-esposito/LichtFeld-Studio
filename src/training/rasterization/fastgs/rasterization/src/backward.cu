@@ -293,7 +293,8 @@ bool fast_lfs::rasterization::backward(
 
         if (((depth_coherence.weight > 0.0f && depth_coherence.depth_map != nullptr) ||
              (depth_coherence.lidar_los_weight > 0.0f && depth_coherence.lidar_depth_map != nullptr) ||
-             (depth_coherence.lidar_solid_weight > 0.0f && depth_coherence.lidar_solid_depth_map != nullptr)) &&
+             (depth_coherence.lidar_solid_weight > 0.0f && depth_coherence.lidar_solid_depth_map != nullptr) ||
+             (depth_coherence.lidar_band_weight > 0.0f && depth_coherence.lidar_band_depth_map != nullptr)) &&
             grad_depth_helper != nullptr && alpha != nullptr) {
             kernels::backward::zconc_backward_cu<<<static_cast<uint>(n_tiles) * 4u, 64u, 0, stream>>>(
                 per_tile_buffers.instance_ranges,
@@ -307,14 +308,19 @@ bool fast_lfs::rasterization::backward(
                 alpha,
                 depth_coherence.lidar_depth_map,
                 depth_coherence.lidar_solid_depth_map,
+                depth_coherence.lidar_band_depth_map,
+                depth_coherence.valid_pixel_mask,
                 depth_coherence.lidar_solid_band_mask,
                 depth_coherence.lidar_solid_band_mask_n,
                 grad_depth_helper,
                 grad_opacity_helper,
+                grad_conic_helper,
                 primitive_touched,
                 depth_coherence.weight,
                 depth_coherence.lidar_los_weight,
                 depth_coherence.lidar_solid_weight,
+                depth_coherence.lidar_band_weight,
+                depth_coherence.lidar_band_conic_scale,
                 depth_coherence.lidar_depth_is_radial,
                 depth_coherence.lidar_ray_fx,
                 depth_coherence.lidar_ray_fy,

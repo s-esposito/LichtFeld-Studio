@@ -526,6 +526,14 @@ namespace lfs::core::param {
             .precision(3)
             .ui_step(0.01)
             .all_strategies()
+            .float_prop(&OptimizationParameters::max_elongation_ratio,
+                        "max_elongation_ratio", "Max Elongation Ratio", d.max_elongation_ratio, 0.0f, 100.0f,
+                        "Upper bound on s_max / s_mid enforced during training (<= 1 disables; MRNF also softly pulls s_max above 1 + 0.5*(R-1))")
+            .locale("training_params.max_elongation_ratio")
+            .tooltip("training.tooltip.max_elongation_ratio")
+            .precision(2)
+            .ui_step(0.5)
+            .all_strategies()
             .bool_prop(&OptimizationParameters::use_lidar_priors,
                        "use_lidar_priors", "Use LiDAR Depth/Normal Priors", d.use_lidar_priors,
                        "Project the seed LiDAR surfel cloud on GPU into each camera for metric depth and normal supervision")
@@ -1202,6 +1210,12 @@ namespace lfs::core::param {
             .locale("training_params.undistort")
             .tooltip("training.tooltip.undistort")
             .flags(PROP_NEEDS_RESTART)
+            .all_strategies()
+            .bool_prop(&OptimizationParameters::export_sky_shell,
+                       "export_sky_shell", "Export sky shell", d.export_sky_shell,
+                       "Export the learned skysphere as a separate Gaussian shell")
+            .locale("training_params.export_sky_shell")
+            .tooltip("training.tooltip.export_sky_shell")
             .all_strategies()
             .enum_prop(&OptimizationParameters::bg_mode,
                        "bg_mode", "Background Mode", d.bg_mode,

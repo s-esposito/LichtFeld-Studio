@@ -55,6 +55,17 @@ namespace fast_lfs::rasterization {
         float lidar_los_weight = 0.0f;
         const float* lidar_solid_depth_map = nullptr;
         float lidar_solid_weight = 0.0f;
+        // Optional positive-only measured LiDAR surface depth [H, W] (> 0.25) used to run
+        // front-surface band_tau completeness alongside SfM/sentinel lidar_solid_depth_map
+        // after the early LiDAR depth-prior phase without modifying sky/FG seal labels.
+        const float* lidar_band_depth_map = nullptr;
+        float lidar_band_weight = 0.0f;
+        // Tangential gap-closing weight for front-surface band_tau -> grad_conic on measured
+        // solid LiDAR walls only (0 disables; never fires on sentinels, sky, or masked pixels).
+        float lidar_band_conic_scale = 0.0f;
+        // Optional valid-pixel mask [H, W] float32: pixels with mask < 0.5 (or NaN) are skipped
+        // so ignored pixels produce exact 0.0f gradient from all zconc/LOS/solid/band/sky terms.
+        const float* valid_pixel_mask = nullptr;
         const bool* lidar_solid_band_mask = nullptr;
         int lidar_solid_band_mask_n = 0;
         bool lidar_depth_is_radial = false;

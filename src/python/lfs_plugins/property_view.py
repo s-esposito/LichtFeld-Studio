@@ -84,6 +84,7 @@ NUMBER_PROPS = (
     "flat_init_ratio",
     "flat_init_tangent_scale",
     "max_flatness_ratio",
+    "max_elongation_ratio",
     "lidar_solid_opacity",
     "init_num_pts",
     "init_extent",
@@ -114,6 +115,7 @@ BOOL_PROPS = (
     "gut",
     "undistort",
     "mip_filter",
+    "export_sky_shell",
     "ppisp",
     "ppisp_exposure_from_exif",
     "ppisp_use_controller",
@@ -239,6 +241,11 @@ BASIC_RUNS = (
     _run("basic_gut", "gut", disabled_condition_id="gut_disabled"),
     _run("basic_mip_filter", "mip_filter"),
     _run("bg_mode", "bg_mode"),
+    _run(
+        "bg_skysphere_shell",
+        "export_sky_shell",
+        visibility_condition_id="dep_bg_skysphere",
+    ),
 )
 
 APPEARANCE_RUNS = (
@@ -331,6 +338,7 @@ INIT_RUNS = (
         "flat_init_ratio",
         "flat_init_tangent_scale",
         "max_flatness_ratio",
+        "max_elongation_ratio",
         "random",
     ),
     _run(

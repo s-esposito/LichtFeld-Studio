@@ -488,6 +488,7 @@ namespace lfs::training {
         }
         // Thread-safe host snapshot of the learned skysphere coefficients for viewport rendering.
         [[nodiscard]] std::shared_ptr<const lfs::core::SkyboxSHSnapshot> skybox_snapshot() const;
+        [[nodiscard]] lfs::core::SkyboxShellOptions export_shell_options() const;
         PPISP* getPPISP() const { return ppisp_.get(); }
         std::unique_ptr<PPISP> takePPISP() { return std::move(ppisp_); }
         std::unique_ptr<PPISPControllerPool> takePPISPControllerPool() { return std::move(ppisp_controller_pool_); }
@@ -895,6 +896,7 @@ namespace lfs::training {
                                             HoldoutAppearanceCache* cache = nullptr) const;
         // PPISP camera index of a view: its training frame's camera, else its own camera when PPISP knows it, else 0.
         [[nodiscard]] int ppisp_camera_index(int camera_uid, int camera_id) const;
+        [[nodiscard]] bool has_multiview_undistort_views() const;
         [[nodiscard]] int ppisp_frame_uid(const lfs::core::Camera& cam) const;
         void log_eval_appearance() const;
         void evaluate_at(int iteration, std::stop_token stop_token = {});
@@ -1045,6 +1047,7 @@ namespace lfs::training {
         bool skybox_disable_nullspace_reg_ = false;
         std::array<float, 3> sky_capture_center_{0.0f, 0.0f, 0.0f};
         float sky_capture_radius_ = 0.0f;
+        float sky_camera_extent_ = 0.0f;
         lfs::core::Tensor skybox_bg_buffer_{};
         lfs::core::Tensor eval_skybox_bg_buffer_{};
         lfs::core::Tensor skybox_black_bg_{};
@@ -1266,6 +1269,7 @@ namespace lfs::training {
         core::Tensor lidar_behind_porous_mask_;
         core::Tensor lidar_solid_only_mask_;
         core::Tensor lidar_solid_depth_buffer_;
+        core::Tensor lidar_band_depth_buffer_;
         core::Tensor lidar_seal_depth_buffer_;
         core::Tensor sfm_fg_seal_mask_;
         core::Tensor sfm_fg_bwd_mask_;

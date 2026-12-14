@@ -7,6 +7,7 @@
 #include "core/parameters.hpp"
 #include "core/splat_data.hpp"
 #include "core/tensor.hpp"
+#include "lfs/kernels/regularization.cuh"
 #include "lfs/training/joint_adam_codec.hpp"
 #include "losses/mask_loss.hpp"
 #include "training/kernels/densification_kernels.hpp"
@@ -589,6 +590,8 @@ namespace {
         EXPECT_TRUE(lidar.flat_init);
         EXPECT_GT(lidar.max_flatness_ratio, 0.0f);
         EXPECT_LT(lidar.max_flatness_ratio, 1.0f);
+        EXPECT_FLOAT_EQ(lidar.max_elongation_ratio, 5.0f);
+        EXPECT_FLOAT_EQ(base_defaults.max_elongation_ratio, 25.0f);
         EXPECT_FLOAT_EQ(lidar.means_noise_weight, 6.0f);
         EXPECT_FLOAT_EQ(lidar.means_lr, base_defaults.means_lr);
         EXPECT_FLOAT_EQ(lidar.rotation_lr, base_defaults.rotation_lr);
@@ -623,6 +626,7 @@ namespace {
         EXPECT_EQ(restored.flat_init, lidar.flat_init);
         EXPECT_FLOAT_EQ(restored.flat_init_ratio, lidar.flat_init_ratio);
         EXPECT_FLOAT_EQ(restored.max_flatness_ratio, lidar.max_flatness_ratio);
+        EXPECT_FLOAT_EQ(restored.max_elongation_ratio, 5.0f);
         EXPECT_FLOAT_EQ(restored.means_noise_weight, 6.0f);
         EXPECT_FLOAT_EQ(restored.means_lr, lidar.means_lr);
         EXPECT_EQ(restored.use_lidar_priors, lidar.use_lidar_priors);
@@ -650,6 +654,7 @@ namespace {
         EXPECT_EQ(toggled.bg_mode, base_defaults.bg_mode);
         EXPECT_FLOAT_EQ(toggled.sky_nullspace_reg, base_defaults.sky_nullspace_reg);
         EXPECT_FLOAT_EQ(toggled.max_flatness_ratio, 0.0f);
+        EXPECT_FLOAT_EQ(toggled.max_elongation_ratio, base_defaults.max_elongation_ratio);
         EXPECT_FLOAT_EQ(toggled.means_noise_weight, base_defaults.means_noise_weight);
         EXPECT_FLOAT_EQ(toggled.means_lr, base_defaults.means_lr);
         EXPECT_FLOAT_EQ(toggled.rotation_lr, base_defaults.rotation_lr);
@@ -2334,6 +2339,17 @@ namespace {
         const auto b_cpu = fg_bwd.cpu();
         const auto p_cpu = behind_porous.cpu();
         const auto d_cpu = solid_depth.cpu();
+
+        // project_solid_depth_only must match project_solid_labels' solid_depth bit-for-bit across
+        // SOLID_CLEAN, SOLID_BEHIND_POROUS, POROUS foliage, and OPEN sky pixels.
+        Tensor solid_depth_only;
+        ASSERT_TRUE(proj.project_solid_depth_only(*cam, 128, 128, solid_depth_only));
+        cudaDeviceSynchronize();
+        const auto d_only_cpu = solid_depth_only.cpu();
+        ASSERT_EQ(d_only_cpu.numel(), d_cpu.numel());
+        EXPECT_EQ(std::memcmp(d_only_cpu.ptr<float>(), d_cpu.ptr<float>(),
+                              d_cpu.numel() * sizeof(float)),
+                  0);
 
         auto at_u8 = [](const Tensor& t, int x, int y) { return t.ptr<uint8_t>()[y * 128 + x]; };
         auto at_f32 = [](const Tensor& t, int x, int y) { return t.ptr<float>()[y * 128 + x]; };
@@ -4121,11 +4137,1108 @@ namespace {
             EXPECT_LE(op_h[2], -9.5f); // 30cm front-of-wall puff KILLED
             EXPECT_GT(op_h[3], 1.5f);  // Wall splat survives
             EXPECT_GT(op_h[4], 1.5f);  // Unmeasured glass/overhang survives in Phase 2!
-            // Wall splat position & 3D scale are NOT clamped in Phase 2, and flat_class_mask is released:
+            // Wall splat position & 3D scale are NOT clamped in Phase 2, and flat_class_mask is released,
+            // while planar_surfel_mask stays TRUE on verified planar LiDAR surfels (row 3) and FALSE on
+            // non-planar / unmeasured rows (rows 0, 4) so the wafer floor keeps skipping planar walls.
             EXPECT_NEAR(m_h[3 * 3 + 2], 3.975f, 1e-6f);
             EXPECT_NEAR(std::exp(sc_h[3 * 3 + 2]), 0.04f, 1e-5f);
             EXPECT_FALSE(flat_h.ptr<bool>()[3]);
+            const auto planar_h = proj.planar_surfel_mask().cpu();
+            ASSERT_EQ(planar_h.numel(), 5u);
+            EXPECT_FALSE(planar_h.ptr<bool>()[0]);
+            EXPECT_FALSE(planar_h.ptr<bool>()[1]);
+            EXPECT_FALSE(planar_h.ptr<bool>()[2]);
+            EXPECT_TRUE(planar_h.ptr<bool>()[3]);
+            EXPECT_FALSE(planar_h.ptr<bool>()[4]);
+
+            // Applying the 0.08 wafer floor with planar_surfel_mask in Phase 2 floors non-planar
+            // rows (0, 4) while keeping the flat planar LiDAR wall surfel (row 3 at 0.03) untouched.
+            const std::vector<float> wafer_sc = {
+                std::log(0.10f), std::log(0.10f), std::log(1e-10f), // 0: non-planar water wafer -> floored to 0.008
+                std::log(0.10f), std::log(0.10f), std::log(1e-10f), // 1: killed
+                std::log(0.10f), std::log(0.10f), std::log(1e-10f), // 2: killed
+                std::log(0.10f), std::log(0.10f), std::log(0.003f), // 3: planar wall surfel (0.03) -> preserved!
+                std::log(0.10f), std::log(0.10f), std::log(1e-10f), // 4: unmeasured overhang wafer -> floored to 0.008
+            };
+            Tensor wsc = Tensor::from_vector(wafer_sc, {5, 3}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                wsc.ptr<float>(), fr.ptr<bool>(), 5, dl.ptr<bool>(), 5, 5, 5.0f,
+                nullptr, nullptr, nullptr, nullptr, nullptr, 0,
+                0.08f, proj.planar_surfel_mask().ptr<bool>(), proj.planar_surfel_mask().numel());
+            cudaDeviceSynchronize();
+            const auto wsc_h = wsc.cpu().to_vector();
+            EXPECT_NEAR(std::exp(wsc_h[0 * 3 + 2]), 0.008f, 1e-6f);
+            EXPECT_FLOAT_EQ(wsc_h[3 * 3 + 2], wafer_sc[3 * 3 + 2]);
+            EXPECT_NEAR(std::exp(wsc_h[4 * 3 + 2]), 0.008f, 1e-6f);
+
+            // Verify for_each_splat_mask visits planar_surfel_mask_ when row count matches and skips otherwise.
+            size_t visited_match = 0;
+            bool saw_planar = false;
+            proj.for_each_splat_mask(
+                [&](Tensor& mask) {
+                    ++visited_match;
+                    if (mask.data_ptr() == proj.planar_surfel_mask().data_ptr()) {
+                        saw_planar = true;
+                    }
+                },
+                5u);
+            EXPECT_GE(visited_match, 6u);
+            EXPECT_TRUE(saw_planar);
+            size_t visited_mismatch = 0;
+            proj.for_each_splat_mask([&](Tensor&) { ++visited_mismatch; }, 4u);
+            EXPECT_EQ(visited_mismatch, 0u);
         }
+    }
+
+    TEST(ElongationCapTest, ClampsOnlyLongestAxisPreservesMidAndMinAndCommutesWithFlatness) {
+        // 8 rows covering: all 3 max_ax permutations, normal splat, pancake surfel,
+        // frozen needle, deleted needle, and NaN row.
+        const float R = 4.5f;
+        const float logR = std::log(R);
+        const std::vector<float> init_sc = {
+            std::log(0.20f), std::log(0.02f), std::log(0.002f),                        // 0: max_ax=0 (10:1 -> clamp to 4.5:1)
+            std::log(0.01f), std::log(0.30f), std::log(0.02f),                         // 1: max_ax=1 (15:1 -> clamp to 4.5:1)
+            std::log(0.005f), std::log(0.02f), std::log(0.40f),                        // 2: max_ax=2 (20:1 -> clamp to 4.5:1)
+            std::log(0.06f), std::log(0.02f), std::log(0.005f),                        // 3: normal 3:1 -> untouched
+            std::log(0.10f), std::log(0.10f), std::log(0.005f),                        // 4: flat disc 1:1 -> untouched
+            std::log(0.50f), std::log(0.02f), std::log(0.02f),                         // 5: frozen 25:1 -> untouched
+            std::log(0.50f), std::log(0.02f), std::log(0.02f),                         // 6: deleted 25:1 -> untouched
+            std::numeric_limits<float>::quiet_NaN(), std::log(0.02f), std::log(0.02f), // 7: non-finite -> skipped
+        };
+        const std::vector<uint8_t> frozen_u8 = {0, 0, 0, 0, 0, 1, 0, 0};
+        const std::vector<uint8_t> deleted_u8 = {0, 0, 0, 0, 0, 0, 1, 0};
+        Tensor frozen = Tensor::empty({8}, Device::CPU, DataType::Bool);
+        Tensor deleted = Tensor::empty({8}, Device::CPU, DataType::Bool);
+        for (size_t i = 0; i < 8; ++i) {
+            frozen.ptr<bool>()[i] = (frozen_u8[i] != 0);
+            deleted.ptr<bool>()[i] = (deleted_u8[i] != 0);
+        }
+        frozen = frozen.cuda();
+        deleted = deleted.cuda();
+
+        Tensor sc = Tensor::from_vector(init_sc, {8, 3}, Device::CUDA);
+        kernels::launch_enforce_elongation_scales(
+            sc.ptr<float>(), frozen.ptr<bool>(), 8, deleted.ptr<bool>(), 8, 8, R);
+        cudaDeviceSynchronize();
+
+        const auto out = sc.cpu().to_vector();
+        // Row 0: only axis 0 clamped; mid (axis 1) and min (axis 2) bit-exact untouched.
+        EXPECT_NEAR(out[0], std::log(0.02f) + logR, 1e-6f);
+        EXPECT_FLOAT_EQ(out[1], init_sc[1]);
+        EXPECT_FLOAT_EQ(out[2], init_sc[2]);
+        // Row 1: only axis 1 clamped; min (axis 0) and mid (axis 2) bit-exact untouched.
+        EXPECT_FLOAT_EQ(out[3], init_sc[3]);
+        EXPECT_NEAR(out[4], std::log(0.02f) + logR, 1e-6f);
+        EXPECT_FLOAT_EQ(out[5], init_sc[5]);
+        // Row 2: only axis 2 clamped; min (axis 0) and mid (axis 1) bit-exact untouched.
+        EXPECT_FLOAT_EQ(out[6], init_sc[6]);
+        EXPECT_FLOAT_EQ(out[7], init_sc[7]);
+        EXPECT_NEAR(out[8], std::log(0.02f) + logR, 1e-6f);
+        // Row 3 (normal 3:1), Row 4 (flat disc), Row 5 (frozen), Row 6 (deleted): bit-exact untouched.
+        for (size_t k = 9; k < 21; ++k) {
+            EXPECT_FLOAT_EQ(out[k], init_sc[k]) << "index " << k;
+        }
+        // Row 7: NaN preserved safely without corrupting neighbors.
+        EXPECT_TRUE(std::isnan(out[21]));
+        EXPECT_FLOAT_EQ(out[22], init_sc[22]);
+        EXPECT_FLOAT_EQ(out[23], init_sc[23]);
+
+        // Disabled / invalid ratio values must be exact no-ops.
+        for (const float invalid_r : {0.0f, 1.0f, -3.0f, std::numeric_limits<float>::quiet_NaN()}) {
+            Tensor sc_noop = Tensor::from_vector(init_sc, {8, 3}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(sc_noop.ptr<float>(), nullptr, 0, nullptr, 0, 8, invalid_r);
+            cudaDeviceSynchronize();
+            const auto noop_out = sc_noop.cpu().to_vector();
+            for (size_t k = 0; k < 21; ++k) {
+                EXPECT_FLOAT_EQ(noop_out[k], init_sc[k]);
+            }
+        }
+
+        // Orthogonality / commutativity with enforce_flat_scales:
+        // flat -> elong and elong -> flat must produce identical scales.
+        const std::vector<float> flat_and_needle = {
+            std::log(0.30f), std::log(0.05f), std::log(0.04f), // needle + thick normal
+            std::log(0.04f), std::log(0.40f), std::log(0.05f), // permuted axes
+        };
+        Tensor sc_fe = Tensor::from_vector(flat_and_needle, {2, 3}, Device::CUDA);
+        Tensor sc_ef = Tensor::from_vector(flat_and_needle, {2, 3}, Device::CUDA);
+        constexpr float kFlat = 0.08f;
+        constexpr float kMinLog = -6.5022902f;
+        cuda::enforce_flat_scales(sc_fe, {}, kFlat, kMinLog);
+        kernels::launch_enforce_elongation_scales(
+            sc_fe.ptr<float>(), nullptr, 0, nullptr, 0, 2, R, nullptr, nullptr, nullptr, sc_fe.stream());
+        kernels::launch_enforce_elongation_scales(
+            sc_ef.ptr<float>(), nullptr, 0, nullptr, 0, 2, R, nullptr, nullptr, nullptr, sc_ef.stream());
+        cuda::enforce_flat_scales(sc_ef, {}, kFlat, kMinLog);
+        cudaDeviceSynchronize();
+        const auto v_fe = sc_fe.cpu().to_vector();
+        const auto v_ef = sc_ef.cpu().to_vector();
+        for (size_t k = 0; k < 6; ++k) {
+            EXPECT_NEAR(v_fe[k], v_ef[k], 1e-6f) << "commutativity mismatch at " << k;
+        }
+    }
+
+    TEST(ElongationCapTest, ClampsOutwardAdamMomentsJoint16ZeroExactReboundAndFp32) {
+        // Test 300 rows (spans block 0 [0..255] and partial tail block 1 [256..299]):
+        // - Row 0 (block 0): needle on axis 0 with negative m[0] (outward) -> clamped to m[0]=0, v[0] kept, m[1..2] kept.
+        // - Row 1 (block 0): needle on axis 1 with positive m[1] (inward)  -> m[1] preserved (>0).
+        // - Row 2 (block 0): normal 2:1 splat with negative m              -> completely untouched.
+        // - Row 3 (block 0): frozen needle on axis 0 with negative m[0]    -> scale & moments untouched.
+        // - Row 4 (block 0): deleted needle on axis 0 with negative m[0]   -> scale & moments untouched.
+        // - Row 5 (block 0): crop-frozen skip_mask needle with negative m  -> scale & moments untouched.
+        // - Row 299 (tail block 1): needle on axis 2 with negative m[2]    -> clamped to m[2]>=0 safely without OOB.
+        constexpr size_t N = 300;
+        constexpr size_t kBlocks = (N + joint_adam::kBlockSize - 1) / joint_adam::kBlockSize;
+        constexpr float R = 4.0f;
+
+        std::vector<float> init_sc(N * 3, std::log(0.02f));
+        init_sc[0 * 3 + 0] = std::log(0.30f);   // row 0: max_ax = 0
+        init_sc[1 * 3 + 1] = std::log(0.30f);   // row 1: max_ax = 1
+        init_sc[2 * 3 + 0] = std::log(0.04f);   // row 2: 2:1 normal
+        init_sc[3 * 3 + 0] = std::log(0.30f);   // row 3: frozen needle
+        init_sc[4 * 3 + 0] = std::log(0.30f);   // row 4: deleted needle
+        init_sc[5 * 3 + 0] = std::log(0.30f);   // row 5: skip_mask needle (cropbox_lr_scale == 0)
+        init_sc[299 * 3 + 2] = std::log(0.30f); // row 299 (tail): max_ax = 2
+
+        Tensor frozen = Tensor::empty({N}, Device::CPU, DataType::Bool);
+        Tensor deleted = Tensor::empty({N}, Device::CPU, DataType::Bool);
+        Tensor skip = Tensor::empty({N}, Device::CPU, DataType::Bool);
+        for (size_t i = 0; i < N; ++i) {
+            frozen.ptr<bool>()[i] = (i == 3);
+            deleted.ptr<bool>()[i] = (i == 4);
+            skip.ptr<bool>()[i] = (i == 5);
+        }
+        frozen = frozen.cuda();
+        deleted = deleted.cuda();
+        skip = skip.cuda();
+
+        std::vector<float> m_init(N * 3, 0.0f);
+        std::vector<float> v_init(N * 3, 1e-4f);
+        m_init[0 * 3 + 0] = -0.05f;
+        m_init[0 * 3 + 1] = -0.03f;
+        m_init[0 * 3 + 2] = 0.02f;
+        m_init[1 * 3 + 1] = 0.04f; // positive (inward) -> must survive
+        m_init[2 * 3 + 0] = -0.06f;
+        m_init[3 * 3 + 0] = -0.08f;  // frozen -> must survive
+        m_init[4 * 3 + 0] = -0.09f;  // deleted -> must survive
+        m_init[5 * 3 + 0] = -0.085f; // skip_mask -> must survive
+        m_init[299 * 3 + 2] = -0.07f;
+        m_init[299 * 3 + 0] = -0.02f;
+
+        // 1) Legacy FP32 exp_avg path
+        {
+            Tensor sc = Tensor::from_vector(init_sc, {N, 3}, Device::CUDA);
+            Tensor fp32_m = Tensor::from_vector(m_init, {N, 3}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc.ptr<float>(), frozen.ptr<bool>(), N, deleted.ptr<bool>(), N, N, R,
+                nullptr, nullptr, fp32_m.ptr<float>(), nullptr, skip.ptr<bool>(), N);
+            cudaDeviceSynchronize();
+            const auto sc_out = sc.cpu().to_vector();
+            const auto m_out = fp32_m.cpu().to_vector();
+            EXPECT_FLOAT_EQ(m_out[0 * 3 + 0], 0.0f);
+            EXPECT_FLOAT_EQ(m_out[0 * 3 + 1], -0.03f);
+            EXPECT_FLOAT_EQ(m_out[0 * 3 + 2], 0.02f);
+            EXPECT_FLOAT_EQ(m_out[1 * 3 + 1], 0.04f);
+            EXPECT_FLOAT_EQ(m_out[2 * 3 + 0], -0.06f);
+            EXPECT_FLOAT_EQ(m_out[3 * 3 + 0], -0.08f);
+            EXPECT_FLOAT_EQ(m_out[4 * 3 + 0], -0.09f);
+            EXPECT_FLOAT_EQ(m_out[5 * 3 + 0], -0.085f);
+            EXPECT_FLOAT_EQ(sc_out[5 * 3 + 0], init_sc[5 * 3 + 0]);
+            EXPECT_FLOAT_EQ(m_out[299 * 3 + 2], 0.0f);
+            EXPECT_FLOAT_EQ(m_out[299 * 3 + 0], -0.02f);
+        }
+
+        // 2) Joint-16 path: test all 3 bound regimes:
+        //    0 = FastGS zero-exact bounds (fast path, bit-exact untouched neighbors/axes/variance)
+        //    1 = GUT tight bounds bracketing 0 with s_min > 0 (fast path, bit-exact untouched neighbors/axes/variance)
+        //    2 = All-negative tight bounds excluding 0 (u_max < 0 -> zero-exact rebound path)
+        for (const int mode : {0, 1, 2}) {
+            SCOPED_TRACE("joint16_mode=" + std::to_string(mode));
+            std::vector<float> m_case = m_init;
+            if (mode == 2) {
+                std::fill(m_case.begin(), m_case.end(), -0.02f);
+                m_case[0 * 3 + 0] = -0.05f;
+                m_case[0 * 3 + 1] = -0.03f;
+                m_case[0 * 3 + 2] = -0.01f;
+                m_case[1 * 3 + 1] = -0.015f; // clamped in all-negative mode too
+                m_case[2 * 3 + 0] = -0.06f;
+                m_case[3 * 3 + 0] = -0.08f;  // frozen -> survives
+                m_case[4 * 3 + 0] = -0.09f;  // deleted -> survives
+                m_case[5 * 3 + 0] = -0.085f; // skip_mask -> survives
+                m_case[299 * 3 + 2] = -0.07f;
+                m_case[299 * 3 + 0] = -0.025f;
+            }
+            std::vector<uint8_t> packed_h(N * 3 * 4, 0);
+            std::vector<float> bounds_h(kBlocks * 4, 0.0f);
+            for (size_t b = 0; b < kBlocks; ++b) {
+                const size_t lo = b * joint_adam::kBlockSize;
+                const size_t hi = std::min(N, lo + joint_adam::kBlockSize);
+                using C16 = joint_adam::Codec<16>;
+                float u_min = 1e30f, u_max = -1e30f, s_min = 1e30f, s_max = -1e30f;
+                for (size_t i = lo; i < hi; ++i) {
+                    for (int a = 0; a < 3; ++a) {
+                        float u = 0.0f, ls = 0.0f;
+                        C16::g1g2_to_us(m_case[i * 3 + a], v_init[i * 3 + a], u, ls);
+                        u_min = std::min(u_min, u);
+                        u_max = std::max(u_max, u);
+                        s_min = std::min(s_min, ls);
+                        s_max = std::max(s_max, ls);
+                    }
+                }
+                if (mode == 0) {
+                    const float max_u = std::max(std::max(std::fabs(u_min), std::fabs(u_max)), 1.0f);
+                    const float u_lim = max_u * (32768.0f / 32767.0f);
+                    bounds_h[b * 4 + 0] = -u_lim;
+                    bounds_h[b * 4 + 1] = u_lim * (32767.0f / 32768.0f);
+                    bounds_h[b * 4 + 2] = 0.0f;
+                    bounds_h[b * 4 + 3] = std::max(s_max, 1.0f);
+                } else {
+                    bounds_h[b * 4 + 0] = u_min;
+                    bounds_h[b * 4 + 1] = u_max;
+                    bounds_h[b * 4 + 2] = s_min;
+                    bounds_h[b * 4 + 3] = s_max;
+                }
+                const float inv_u = 1.0f / std::max(bounds_h[b * 4 + 1] - bounds_h[b * 4 + 0], joint_adam::kEps);
+                const float inv_s = 1.0f / std::max(bounds_h[b * 4 + 3] - bounds_h[b * 4 + 2], joint_adam::kEps);
+                auto* p16 = reinterpret_cast<uint16_t*>(packed_h.data());
+                for (size_t i = lo; i < hi; ++i) {
+                    for (int a = 0; a < 3; ++a) {
+                        float u = 0.0f, ls = 0.0f;
+                        C16::g1g2_to_us(m_case[i * 3 + a], v_init[i * 3 + a], u, ls);
+                        const float uq = std::clamp(std::round(65535.0f * (u - bounds_h[b * 4 + 0]) * inv_u), 0.0f, 65535.0f);
+                        const float sq = std::clamp(std::round(65535.0f * (ls - bounds_h[b * 4 + 2]) * inv_s), 0.0f, 65535.0f);
+                        const size_t cell = i * 3 + a;
+                        p16[cell * 2 + 0] = static_cast<uint16_t>(uq);
+                        p16[cell * 2 + 1] = static_cast<uint16_t>(sq);
+                    }
+                }
+            }
+            if (mode == 1) {
+                ASSERT_GT(bounds_h[2], 0.0f); // Tight s_min > 0 (not zero-exact), yet u_min <= 0 <= u_max!
+            } else if (mode == 2) {
+                ASSERT_LT(bounds_h[1], 0.0f); // Strictly negative u_max -> must rebound!
+            }
+
+            Tensor sc = Tensor::from_vector(init_sc, {N, 3}, Device::CUDA);
+            Tensor packed = make_u8_cuda_tensor(packed_h, {packed_h.size()});
+            Tensor bounds = Tensor::from_vector(bounds_h, {kBlocks, 4}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc.ptr<float>(), frozen.ptr<bool>(), N, deleted.ptr<bool>(), N, N, R,
+                packed.ptr<uint8_t>(), bounds.ptr<float>(), nullptr, nullptr, skip.ptr<bool>(), N);
+            cudaDeviceSynchronize();
+
+            const auto packed_out = packed.cpu();
+            const auto bounds_out = bounds.cpu().to_vector();
+            const auto* p16_in = reinterpret_cast<const uint16_t*>(packed_h.data());
+            const auto* p16_out = reinterpret_cast<const uint16_t*>(packed_out.ptr<uint8_t>());
+
+            // Repeating the clamp on already-clamped scales/moments must be bit-exact idempotent.
+            Tensor sc_repeat = Tensor::from_vector(init_sc, {N, 3}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc_repeat.ptr<float>(), frozen.ptr<bool>(), N, deleted.ptr<bool>(), N, N, R,
+                packed.ptr<uint8_t>(), bounds.ptr<float>(), nullptr, nullptr, skip.ptr<bool>(), N);
+            cudaDeviceSynchronize();
+            const auto packed_repeat = packed.cpu();
+            const auto bounds_repeat = bounds.cpu().to_vector();
+            EXPECT_EQ(std::memcmp(packed_out.ptr<uint8_t>(), packed_repeat.ptr<uint8_t>(), packed_h.size()), 0);
+            for (size_t k = 0; k < bounds_out.size(); ++k) {
+                EXPECT_FLOAT_EQ(bounds_repeat[k], bounds_out[k]);
+            }
+
+            if (mode == 0 || mode == 1) {
+                // Fast path MUST preserve block bounds and EVERY untouched 16-bit lane bit-for-bit!
+                for (size_t k = 0; k < bounds_h.size(); ++k) {
+                    EXPECT_FLOAT_EQ(bounds_out[k], bounds_h[k]) << "bounds drift at " << k;
+                }
+                for (size_t row = 0; row < N; ++row) {
+                    for (int a = 0; a < 3; ++a) {
+                        const size_t cell = row * 3 + a;
+                        EXPECT_EQ(p16_out[cell * 2 + 1], p16_in[cell * 2 + 1]) << "variance drift at " << row << ":" << a;
+                        const bool is_clamped_lane = (row == 0 && a == 0) || (row == 299 && a == 2);
+                        if (!is_clamped_lane) {
+                            EXPECT_EQ(p16_out[cell * 2 + 0], p16_in[cell * 2 + 0]) << "neighbor u drift at " << row << ":" << a;
+                        }
+                    }
+                }
+            } else {
+                // Rebound path MUST expand bounds to include u=0 (zero-exact).
+                EXPECT_GE(bounds_out[1], 0.0f);
+                EXPECT_LE(bounds_out[0], 0.0f);
+            }
+
+            const auto decode_mv = [&](const size_t row, const int a) {
+                const size_t b = row / joint_adam::kBlockSize;
+                const float umin = bounds_out[b * 4 + 0];
+                const float umax = bounds_out[b * 4 + 1];
+                const float smin = bounds_out[b * 4 + 2];
+                const float smax = bounds_out[b * 4 + 3];
+                const size_t cell = row * 3 + a;
+                const float u = umin + (umax - umin) * (static_cast<float>(p16_out[cell * 2 + 0]) / 65535.0f);
+                const float ls = smin + (smax - smin) * (static_cast<float>(p16_out[cell * 2 + 1]) / 65535.0f);
+                const float sg = joint_adam::kEps * std::expm1(ls);
+                const float v = sg * sg;
+                const float m = (v == 0.0f) ? 0.0f : u * (sg + joint_adam::kEps);
+                return std::pair<float, float>{m, v};
+            };
+
+            const auto [m00, v00] = decode_mv(0, 0);
+            const auto [m01, v01] = decode_mv(0, 1);
+            const auto [m02, v02] = decode_mv(0, 2);
+            const auto [m11, v11] = decode_mv(1, 1);
+            const auto [m20, v20] = decode_mv(2, 0);
+            const auto [m30, v30] = decode_mv(3, 0);
+            const auto [m40, v40] = decode_mv(4, 0);
+            const auto [m50, v50] = decode_mv(5, 0);
+            const auto [m299_2, v299_2] = decode_mv(299, 2);
+            const auto [m299_0, v299_0] = decode_mv(299, 0);
+
+            // Clamped outward momentum must be strictly non-negative (>= 0) across all modes (including GUT tight bounds).
+            EXPECT_GE(m00, 0.0f);
+            EXPECT_NEAR(m00, 0.0f, 1e-4f);
+            EXPECT_NEAR(v00, 1e-4f, 1e-6f);
+            EXPECT_NEAR(m01, m_case[0 * 3 + 1], 2e-4f);
+            EXPECT_NEAR(m02, m_case[0 * 3 + 2], 2e-4f);
+            if (mode == 2) {
+                EXPECT_GE(m11, 0.0f);
+            }
+            EXPECT_NEAR(m11, mode == 2 ? 0.0f : 0.04f, 2e-4f);
+            EXPECT_NEAR(m20, -0.06f, 2e-4f);
+            EXPECT_NEAR(m30, -0.08f, 2e-4f);
+            EXPECT_NEAR(m40, -0.09f, 2e-4f);
+            EXPECT_NEAR(m50, -0.085f, 2e-4f);
+            EXPECT_GE(m299_2, 0.0f);
+            EXPECT_NEAR(m299_2, 0.0f, 1e-4f);
+            EXPECT_NEAR(v299_2, 1e-4f, 1e-6f);
+            EXPECT_NEAR(m299_0, m_case[299 * 3 + 0], 2e-4f);
+        }
+
+        // 3) All-zero-bounds block with a clamped needle: must remain all-zero safely.
+        {
+            Tensor sc = Tensor::from_vector(init_sc, {N, 3}, Device::CUDA);
+            Tensor packed = make_u8_cuda_tensor(std::vector<uint8_t>(N * 3 * 4, 0), {N * 3 * 4});
+            Tensor bounds = Tensor::zeros({kBlocks, 4}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc.ptr<float>(), nullptr, 0, nullptr, 0, N, R,
+                packed.ptr<uint8_t>(), bounds.ptr<float>(), nullptr);
+            cudaDeviceSynchronize();
+            for (const float b : bounds.cpu().to_vector()) {
+                EXPECT_FLOAT_EQ(b, 0.0f);
+            }
+        }
+
+        // 4) Sub-kEpsDevice span bracketing zero (-1e-16, +1e-16): must rebound safely to non-negative u.
+        {
+            constexpr size_t M = 4;
+            std::vector<float> sc_h = {
+                std::log(0.30f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+            };
+            std::vector<uint8_t> pk_h(M * 3 * 4, 0);
+            auto* p16 = reinterpret_cast<uint16_t*>(pk_h.data());
+            // Set row 0 axis 0 to u_q = 0 (u = -1e-16 < 0) and non-zero variance (s_q = 65535 -> s_max = 10.0).
+            p16[0 * 2 + 0] = 0;
+            p16[0 * 2 + 1] = 65535;
+            std::vector<float> bd_h = {-1e-16f, 1e-16f, 0.0f, 10.0f};
+            Tensor sc = Tensor::from_vector(sc_h, {M, 3}, Device::CUDA);
+            Tensor pk = make_u8_cuda_tensor(pk_h, {pk_h.size()});
+            Tensor bd = Tensor::from_vector(bd_h, {1, 4}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc.ptr<float>(), nullptr, 0, nullptr, 0, M, R,
+                pk.ptr<uint8_t>(), bd.ptr<float>(), nullptr);
+            cudaDeviceSynchronize();
+            const auto pk_out = pk.cpu();
+            const auto bd_out = bd.cpu().to_vector();
+            const auto* q_out = reinterpret_cast<const uint16_t*>(pk_out.ptr<uint8_t>());
+            const float u_dec = bd_out[0] + (bd_out[1] - bd_out[0]) * (static_cast<float>(q_out[0]) / 65535.0f);
+            EXPECT_TRUE(std::isfinite(u_dec));
+            EXPECT_GE(u_dec, 0.0f);
+        }
+
+        // 5) Non-finite bounds must return safely without crashing or producing NaN scales.
+        {
+            constexpr size_t M = 4;
+            std::vector<float> sc_h = {
+                std::log(0.30f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+                std::log(0.02f),
+            };
+            std::vector<uint8_t> pk_h(M * 3 * 4, 0);
+            std::vector<float> bd_h = {std::numeric_limits<float>::quiet_NaN(), 1.0f, 0.0f, 1.0f};
+            Tensor sc = Tensor::from_vector(sc_h, {M, 3}, Device::CUDA);
+            Tensor pk = make_u8_cuda_tensor(pk_h, {pk_h.size()});
+            Tensor bd = Tensor::from_vector(bd_h, {1, 4}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc.ptr<float>(), nullptr, 0, nullptr, 0, M, R,
+                pk.ptr<uint8_t>(), bd.ptr<float>(), nullptr);
+            cudaDeviceSynchronize();
+            const auto sc_out = sc.cpu().to_vector();
+            EXPECT_NEAR(sc_out[0], std::log(0.02f) + std::log(R), 1e-6f);
+        }
+    }
+
+    TEST(ElongationCapTest, MrnfDecayAppliesSoftAnisotropicPullWithoutInflatingMid) {
+        // Verify R = 2.0 (R_soft = 1.5), R = 5.0 (R_soft = 3.0), and R = 15.0 (R_soft = 8.0, no hidden 3.0 cap):
+        // mrnf_decay applies ONLY the 12% soft pull (leaving s_max > R for extreme needles),
+        // so the subsequent enforce_elongation_scales still detects s_max > cap and zeroes outward momentum.
+        for (const float R : {2.0f, 5.0f, 15.0f}) {
+            SCOPED_TRACE("R=" + std::to_string(R));
+            const float soft_ratio = 1.0f + 0.5f * (R - 1.0f);
+            constexpr size_t N = 4;
+            const std::vector<float> init_op(N, 1.0f);
+            const std::vector<float> init_sc = {
+                std::log(0.02f * (soft_ratio * 0.8f)), std::log(0.02f), std::log(0.01f), // 0: below R_soft
+                std::log(0.02f * (soft_ratio * 1.2f)), std::log(0.02f), std::log(0.01f), // 1: between R_soft and R
+                std::log(0.02f * (R * 3.0f)), std::log(0.02f), std::log(0.01f),          // 2: severe 3*R needle
+                std::log(0.02f * (R * 3.0f)), std::log(0.02f), std::log(0.01f),          // 3: frozen 3*R needle
+            };
+            Tensor op = Tensor::from_vector(init_op, {N}, Device::CUDA);
+            Tensor sc = Tensor::from_vector(init_sc, {N, 3}, Device::CUDA);
+            Tensor frozen = Tensor::empty({N}, Device::CPU, DataType::Bool);
+            for (size_t i = 0; i < N; ++i)
+                frozen.ptr<bool>()[i] = (i == 3);
+            frozen = frozen.cuda();
+
+            mrnf_strategy::launch_mrnf_decay(
+                op.ptr<float>(), sc.ptr<float>(), frozen.ptr<bool>(), N,
+                /*opacity_decay=*/0.0f, /*scale_decay=*/0.002f, /*train_t=*/0.5f, N,
+                nullptr, nullptr, nullptr, false, false, R);
+            cudaDeviceSynchronize();
+
+            const auto out = sc.cpu().to_vector();
+            const float iso_factor = 1.0f - 0.002f * 0.5f;
+            const float exp_mid = std::log(0.02f * iso_factor);
+            const float exp_min = std::log(0.01f * iso_factor);
+
+            // Row 0: below R_soft -> exact isotropic decay, ratio unchanged (e.g. 6.4:1 stays untouched at R=15).
+            EXPECT_NEAR(out[0 * 3 + 0], std::log(std::exp(init_sc[0]) * iso_factor), 1e-6f);
+            EXPECT_NEAR(out[0 * 3 + 1], exp_mid, 1e-6f);
+            EXPECT_NEAR(out[0 * 3 + 2], exp_min, 1e-6f);
+
+            // Row 1: between R_soft and R -> s_mid and s_min follow exact isotropic decay (NEVER inflated!),
+            // while s_max is gently pulled 12% of excess toward R_soft.
+            EXPECT_NEAR(out[1 * 3 + 1], exp_mid, 1e-6f);
+            EXPECT_NEAR(out[1 * 3 + 2], exp_min, 1e-6f);
+            const float iso_smax1 = std::log(std::exp(init_sc[3]) * iso_factor);
+            const float soft_cap = exp_mid + std::log(soft_ratio);
+            EXPECT_NEAR(out[1 * 3 + 0], iso_smax1 - 0.12f * (iso_smax1 - soft_cap), 1e-5f);
+
+            // Row 2: 3*R -> soft pull ONLY (NOT hard-clamped by decay!), so s_max stays > exp_mid + log(R).
+            const float iso_smax2 = std::log(0.02f * (R * 3.0f) * iso_factor);
+            const float expected_smax2 = iso_smax2 - 0.12f * (iso_smax2 - soft_cap);
+            EXPECT_NEAR(out[2 * 3 + 0], expected_smax2, 1e-5f);
+            EXPECT_GT(out[2 * 3 + 0], exp_mid + std::log(R));
+            EXPECT_NEAR(out[2 * 3 + 1], exp_mid, 1e-6f);
+            EXPECT_NEAR(out[2 * 3 + 2], exp_min, 1e-6f);
+
+            // Row 3: frozen -> bit-exact untouched.
+            EXPECT_FLOAT_EQ(out[3 * 3 + 0], init_sc[3 * 3 + 0]);
+            EXPECT_FLOAT_EQ(out[3 * 3 + 1], init_sc[3 * 3 + 1]);
+            EXPECT_FLOAT_EQ(out[3 * 3 + 2], init_sc[3 * 3 + 2]);
+
+            // Immediately enforcing elongation after decay MUST hard-clamp row 2 AND zero its outward Adam momentum.
+            std::vector<float> fp32_m_h(N * 3, -0.05f);
+            Tensor fp32_m = Tensor::from_vector(fp32_m_h, {N, 3}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc.ptr<float>(), frozen.ptr<bool>(), N, nullptr, 0, N, R,
+                nullptr, nullptr, fp32_m.ptr<float>());
+            cudaDeviceSynchronize();
+            const auto capped_sc = sc.cpu().to_vector();
+            const auto capped_m = fp32_m.cpu().to_vector();
+            EXPECT_NEAR(capped_sc[2 * 3 + 0], exp_mid + std::log(R), 1e-5f);
+            EXPECT_FLOAT_EQ(capped_m[2 * 3 + 0], 0.0f);
+            EXPECT_FLOAT_EQ(capped_m[3 * 3 + 0], -0.05f);
+        }
+    }
+
+    TEST(ElongationCapTest, WaferThicknessFloorClampsNonPlanarSkipsFlatMaskAndClampsOutwardMomentum) {
+        // 10 rows spanning all min_ax permutations, combined needle+wafer, cylindrical wire,
+        // planar LiDAR surfel (flat_skip_mask=true), frozen, deleted, crop-skip, and NaN.
+        constexpr float R = 5.0f;
+        constexpr float kMinThick = 0.10f;
+        const float logR = std::log(R);
+        const float logMin = std::log(kMinThick);
+
+        const std::vector<float> init_sc = {
+            std::log(1e-12f), std::log(0.10f), std::log(0.10f),                         // 0: min_ax=0 paper wafer -> floor to 0.01
+            std::log(0.10f), std::log(1e-8f), std::log(0.10f),                          // 1: min_ax=1 paper wafer -> floor to 0.01
+            std::log(0.10f), std::log(0.10f), std::log(0.002f),                         // 2: min_ax=2 thin wafer (0.02) -> floor to 0.01
+            std::log(0.80f), std::log(0.10f), std::log(1e-10f),                         // 3: BOTH needle (8:1) AND wafer -> cap max & floor min
+            std::log(0.08f), std::log(0.02f), std::log(0.02f),                          // 4: cylindrical wire (4:1, s_min/s_mid=1) -> untouched
+            std::log(0.80f), std::log(0.10f), std::log(0.005f),                         // 5: flat_skip_mask=true (planar surfel + needle): cap max, keep flat 0.05!
+            std::log(0.10f), std::log(0.10f), std::log(1e-10f),                         // 6: frozen wafer -> untouched
+            std::log(0.10f), std::log(0.10f), std::log(1e-10f),                         // 7: deleted wafer -> untouched
+            std::log(0.10f), std::log(0.10f), std::log(1e-10f),                         // 8: skip_mask (crop-damped) wafer -> untouched
+            std::log(0.10f), std::numeric_limits<float>::quiet_NaN(), std::log(1e-10f), // 9: NaN -> skipped
+        };
+        constexpr size_t M = 10;
+        Tensor frozen = Tensor::empty({M}, Device::CPU, DataType::Bool);
+        Tensor deleted = Tensor::empty({M}, Device::CPU, DataType::Bool);
+        Tensor skip = Tensor::empty({M}, Device::CPU, DataType::Bool);
+        Tensor flat_skip = Tensor::empty({M}, Device::CPU, DataType::Bool);
+        for (size_t i = 0; i < M; ++i) {
+            frozen.ptr<bool>()[i] = (i == 6);
+            deleted.ptr<bool>()[i] = (i == 7);
+            skip.ptr<bool>()[i] = (i == 8);
+            flat_skip.ptr<bool>()[i] = (i == 5);
+        }
+        frozen = frozen.cuda();
+        deleted = deleted.cuda();
+        skip = skip.cuda();
+        flat_skip = flat_skip.cuda();
+
+        Tensor sc = Tensor::from_vector(init_sc, {M, 3}, Device::CUDA);
+        kernels::launch_enforce_elongation_scales(
+            sc.ptr<float>(), frozen.ptr<bool>(), M, deleted.ptr<bool>(), M, M, R,
+            nullptr, nullptr, nullptr, nullptr, skip.ptr<bool>(), M,
+            kMinThick, flat_skip.ptr<bool>(), M);
+        cudaDeviceSynchronize();
+
+        const auto out = sc.cpu().to_vector();
+        // Row 0: min_ax=0 floored, others bit-exact.
+        EXPECT_NEAR(out[0 * 3 + 0], std::log(0.10f) + logMin, 1e-6f);
+        EXPECT_FLOAT_EQ(out[0 * 3 + 1], init_sc[0 * 3 + 1]);
+        EXPECT_FLOAT_EQ(out[0 * 3 + 2], init_sc[0 * 3 + 2]);
+        // Row 1: min_ax=1 floored.
+        EXPECT_FLOAT_EQ(out[1 * 3 + 0], init_sc[1 * 3 + 0]);
+        EXPECT_NEAR(out[1 * 3 + 1], std::log(0.10f) + logMin, 1e-6f);
+        EXPECT_FLOAT_EQ(out[1 * 3 + 2], init_sc[1 * 3 + 2]);
+        // Row 2: min_ax=2 floored.
+        EXPECT_FLOAT_EQ(out[2 * 3 + 0], init_sc[2 * 3 + 0]);
+        EXPECT_FLOAT_EQ(out[2 * 3 + 1], init_sc[2 * 3 + 1]);
+        EXPECT_NEAR(out[2 * 3 + 2], std::log(0.10f) + logMin, 1e-6f);
+        // Row 3: BOTH s_max capped and s_min floored, s_mid bit-exact.
+        EXPECT_NEAR(out[3 * 3 + 0], std::log(0.10f) + logR, 1e-6f);
+        EXPECT_FLOAT_EQ(out[3 * 3 + 1], init_sc[3 * 3 + 1]);
+        EXPECT_NEAR(out[3 * 3 + 2], std::log(0.10f) + logMin, 1e-6f);
+        // Row 4: cylindrical wire bit-exact untouched.
+        for (int a = 0; a < 3; ++a)
+            EXPECT_FLOAT_EQ(out[4 * 3 + a], init_sc[4 * 3 + a]);
+        // Row 5: planar LiDAR surfel -> elongation capped to R, flat s_min (0.05) bit-exact preserved!
+        EXPECT_NEAR(out[5 * 3 + 0], std::log(0.10f) + logR, 1e-6f);
+        EXPECT_FLOAT_EQ(out[5 * 3 + 1], init_sc[5 * 3 + 1]);
+        EXPECT_FLOAT_EQ(out[5 * 3 + 2], init_sc[5 * 3 + 2]);
+        // Rows 6, 7, 8 (frozen, deleted, crop-skip): bit-exact untouched.
+        for (size_t k = 18; k < 27; ++k)
+            EXPECT_FLOAT_EQ(out[k], init_sc[k]) << "index " << k;
+        // Row 9: NaN preserved safely.
+        EXPECT_FLOAT_EQ(out[27], init_sc[27]);
+        EXPECT_TRUE(std::isnan(out[28]));
+        EXPECT_FLOAT_EQ(out[29], init_sc[29]);
+
+        // Commutativity with planarity-gated enforce_flat_scales:
+        // flat_mask[0]=true (planar surfel stays <= 0.08), flat_mask[1]=false (non-planar wafer floored >= 0.10).
+        {
+            const std::vector<float> mix_sc = {
+                std::log(0.80f), std::log(0.10f), std::log(0.05f), // 0: planar surfel (flat to 0.08, elong to 5)
+                std::log(0.80f), std::log(0.10f), std::log(1e-8f), // 1: non-planar wafer+needle (floor to 0.10, elong to 5)
+            };
+            Tensor fmask = Tensor::empty({2}, Device::CPU, DataType::Bool);
+            fmask.ptr<bool>()[0] = true;
+            fmask.ptr<bool>()[1] = false;
+            fmask = fmask.cuda();
+            Tensor sc_fe = Tensor::from_vector(mix_sc, {2, 3}, Device::CUDA);
+            Tensor sc_ef = Tensor::from_vector(mix_sc, {2, 3}, Device::CUDA);
+            constexpr float kFlat = 0.08f;
+            constexpr float kMinLog = -6.5022902f;
+            cuda::enforce_flat_scales(sc_fe, {}, kFlat, kMinLog, fmask);
+            kernels::launch_enforce_elongation_scales(
+                sc_fe.ptr<float>(), nullptr, 0, nullptr, 0, 2, R,
+                nullptr, nullptr, nullptr, sc_fe.stream(), nullptr, 0,
+                kMinThick, fmask.ptr<bool>(), 2);
+            kernels::launch_enforce_elongation_scales(
+                sc_ef.ptr<float>(), nullptr, 0, nullptr, 0, 2, R,
+                nullptr, nullptr, nullptr, sc_ef.stream(), nullptr, 0,
+                kMinThick, fmask.ptr<bool>(), 2);
+            cuda::enforce_flat_scales(sc_ef, {}, kFlat, kMinLog, fmask);
+            cudaDeviceSynchronize();
+            const auto v_fe = sc_fe.cpu().to_vector();
+            const auto v_ef = sc_ef.cpu().to_vector();
+            for (size_t k = 0; k < 6; ++k)
+                EXPECT_NEAR(v_fe[k], v_ef[k], 1e-6f);
+            EXPECT_NEAR(v_fe[0 * 3 + 2], std::log(0.10f) + std::log(kFlat), 1e-6f);
+            EXPECT_NEAR(v_fe[1 * 3 + 2], std::log(0.10f) + logMin, 1e-6f);
+        }
+
+        // Outward Adam momentum clamping on lower floor (m > 0 pushes log-scale DOWN under param -= step):
+        // Test 300 rows across FP32 and Joint-16 (mode 0 zero-exact, mode 1 tight bracketing 0, mode 2 all-positive rebound).
+        constexpr size_t N = 300;
+        constexpr size_t kBlocks = (N + joint_adam::kBlockSize - 1) / joint_adam::kBlockSize;
+        std::vector<float> w_sc(N * 3, std::log(0.10f));
+        w_sc[0 * 3 + 2] = std::log(1e-9f); // row 0: wafer on axis 2, positive m[2] (outward) -> clamped to <= 0
+        w_sc[1 * 3 + 1] = std::log(1e-9f); // row 1: wafer on axis 1, negative m[1] (inward)  -> preserved (< 0)
+        w_sc[2 * 3 + 0] = std::log(0.80f); // row 2: BOTH needle (ax 0, m<0) AND wafer (ax 2, m>0)
+        w_sc[2 * 3 + 2] = std::log(1e-9f);
+        w_sc[3 * 3 + 2] = std::log(1e-9f);   // row 3: flat_skip_mask=true -> scale & moment untouched
+        w_sc[299 * 3 + 0] = std::log(1e-9f); // row 299 (tail block): wafer on axis 0, positive m[0] -> clamped to <= 0
+
+        Tensor fskip_n = Tensor::empty({N}, Device::CPU, DataType::Bool);
+        for (size_t i = 0; i < N; ++i)
+            fskip_n.ptr<bool>()[i] = (i == 3);
+        fskip_n = fskip_n.cuda();
+
+        std::vector<float> m_init(N * 3, 0.0f);
+        std::vector<float> v_init(N * 3, 1e-4f);
+        m_init[0 * 3 + 2] = 0.05f;
+        m_init[0 * 3 + 0] = 0.03f;
+        m_init[1 * 3 + 1] = -0.04f; // inward -> must survive
+        m_init[2 * 3 + 0] = -0.06f; // upper outward -> clamped to >= 0
+        m_init[2 * 3 + 1] = 0.02f;  // mid -> preserved
+        m_init[2 * 3 + 2] = 0.07f;  // lower outward -> clamped to <= 0
+        m_init[3 * 3 + 2] = 0.08f;  // flat_skip -> preserved
+        m_init[299 * 3 + 0] = 0.06f;
+
+        // FP32 path
+        {
+            Tensor sc_t = Tensor::from_vector(w_sc, {N, 3}, Device::CUDA);
+            Tensor fp32_m = Tensor::from_vector(m_init, {N, 3}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc_t.ptr<float>(), nullptr, 0, nullptr, 0, N, R,
+                nullptr, nullptr, fp32_m.ptr<float>(), nullptr, nullptr, 0,
+                kMinThick, fskip_n.ptr<bool>(), N);
+            cudaDeviceSynchronize();
+            const auto m_out = fp32_m.cpu().to_vector();
+            EXPECT_FLOAT_EQ(m_out[0 * 3 + 2], 0.0f);
+            EXPECT_FLOAT_EQ(m_out[0 * 3 + 0], 0.03f);
+            EXPECT_FLOAT_EQ(m_out[1 * 3 + 1], -0.04f);
+            EXPECT_FLOAT_EQ(m_out[2 * 3 + 0], 0.0f);
+            EXPECT_FLOAT_EQ(m_out[2 * 3 + 1], 0.02f);
+            EXPECT_FLOAT_EQ(m_out[2 * 3 + 2], 0.0f);
+            EXPECT_FLOAT_EQ(m_out[3 * 3 + 2], 0.08f);
+            EXPECT_FLOAT_EQ(m_out[299 * 3 + 0], 0.0f);
+        }
+
+        // Joint-16 path across all 3 bound regimes (including mode 2: all-positive tight bounds rebound)
+        for (const int mode : {0, 1, 2}) {
+            SCOPED_TRACE("wafer_joint16_mode=" + std::to_string(mode));
+            std::vector<float> m_case = m_init;
+            if (mode == 2) {
+                std::fill(m_case.begin(), m_case.end(), 0.02f);
+                m_case[0 * 3 + 2] = 0.05f;
+                m_case[0 * 3 + 0] = 0.03f;
+                m_case[1 * 3 + 1] = 0.015f; // all-positive mode -> clamped too
+                m_case[2 * 3 + 0] = 0.04f;  // positive on upper-clamped axis -> inward for upper cap, preserved!
+                m_case[2 * 3 + 2] = 0.07f;  // positive on lower-floored axis -> outward, clamped!
+                m_case[3 * 3 + 2] = 0.08f;  // flat_skip -> preserved
+                m_case[299 * 3 + 0] = 0.06f;
+            }
+            std::vector<uint8_t> packed_h(N * 3 * 4, 0);
+            std::vector<float> bounds_h(kBlocks * 4, 0.0f);
+            for (size_t b = 0; b < kBlocks; ++b) {
+                const size_t lo = b * joint_adam::kBlockSize;
+                const size_t hi = std::min(N, lo + joint_adam::kBlockSize);
+                using C16 = joint_adam::Codec<16>;
+                float u_min = 1e30f, u_max = -1e30f, s_min = 1e30f, s_max = -1e30f;
+                for (size_t i = lo; i < hi; ++i) {
+                    for (int a = 0; a < 3; ++a) {
+                        float u = 0.0f, ls = 0.0f;
+                        C16::g1g2_to_us(m_case[i * 3 + a], v_init[i * 3 + a], u, ls);
+                        u_min = std::min(u_min, u);
+                        u_max = std::max(u_max, u);
+                        s_min = std::min(s_min, ls);
+                        s_max = std::max(s_max, ls);
+                    }
+                }
+                if (mode == 0) {
+                    const float max_u = std::max(std::max(std::fabs(u_min), std::fabs(u_max)), 1.0f);
+                    const float u_lim = max_u * (32768.0f / 32767.0f);
+                    bounds_h[b * 4 + 0] = -u_lim;
+                    bounds_h[b * 4 + 1] = u_lim * (32767.0f / 32768.0f);
+                    bounds_h[b * 4 + 2] = 0.0f;
+                    bounds_h[b * 4 + 3] = std::max(s_max, 1.0f);
+                } else {
+                    bounds_h[b * 4 + 0] = u_min;
+                    bounds_h[b * 4 + 1] = u_max;
+                    bounds_h[b * 4 + 2] = s_min;
+                    bounds_h[b * 4 + 3] = s_max;
+                }
+                const float inv_u = 1.0f / std::max(bounds_h[b * 4 + 1] - bounds_h[b * 4 + 0], joint_adam::kEps);
+                const float inv_s = 1.0f / std::max(bounds_h[b * 4 + 3] - bounds_h[b * 4 + 2], joint_adam::kEps);
+                auto* p16 = reinterpret_cast<uint16_t*>(packed_h.data());
+                for (size_t i = lo; i < hi; ++i) {
+                    for (int a = 0; a < 3; ++a) {
+                        float u = 0.0f, ls = 0.0f;
+                        C16::g1g2_to_us(m_case[i * 3 + a], v_init[i * 3 + a], u, ls);
+                        const float uq = std::clamp(std::round(65535.0f * (u - bounds_h[b * 4 + 0]) * inv_u), 0.0f, 65535.0f);
+                        const float sq = std::clamp(std::round(65535.0f * (ls - bounds_h[b * 4 + 2]) * inv_s), 0.0f, 65535.0f);
+                        const size_t cell = i * 3 + a;
+                        p16[cell * 2 + 0] = static_cast<uint16_t>(uq);
+                        p16[cell * 2 + 1] = static_cast<uint16_t>(sq);
+                    }
+                }
+            }
+            if (mode == 2) {
+                ASSERT_GT(bounds_h[0], 0.0f); // Strictly positive u_min -> must rebound!
+            }
+
+            Tensor sc_t = Tensor::from_vector(w_sc, {N, 3}, Device::CUDA);
+            Tensor packed = make_u8_cuda_tensor(packed_h, {packed_h.size()});
+            Tensor bounds = Tensor::from_vector(bounds_h, {kBlocks, 4}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc_t.ptr<float>(), nullptr, 0, nullptr, 0, N, R,
+                packed.ptr<uint8_t>(), bounds.ptr<float>(), nullptr, nullptr, nullptr, 0,
+                kMinThick, fskip_n.ptr<bool>(), N);
+            cudaDeviceSynchronize();
+
+            const auto packed_out = packed.cpu();
+            const auto bounds_out = bounds.cpu().to_vector();
+
+            // Repeating on clamped scales/moments must be bit-exact idempotent.
+            Tensor sc_rep = Tensor::from_vector(w_sc, {N, 3}, Device::CUDA);
+            kernels::launch_enforce_elongation_scales(
+                sc_rep.ptr<float>(), nullptr, 0, nullptr, 0, N, R,
+                packed.ptr<uint8_t>(), bounds.ptr<float>(), nullptr, nullptr, nullptr, 0,
+                kMinThick, fskip_n.ptr<bool>(), N);
+            cudaDeviceSynchronize();
+            const auto packed_rep = packed.cpu();
+            EXPECT_EQ(std::memcmp(packed_out.ptr<uint8_t>(), packed_rep.ptr<uint8_t>(), packed_h.size()), 0);
+
+            const auto* p16_out = reinterpret_cast<const uint16_t*>(packed_out.ptr<uint8_t>());
+            const auto decode_mv = [&](const size_t row, const int a) {
+                const size_t b = row / joint_adam::kBlockSize;
+                const float umin = bounds_out[b * 4 + 0];
+                const float umax = bounds_out[b * 4 + 1];
+                const float smin = bounds_out[b * 4 + 2];
+                const float smax = bounds_out[b * 4 + 3];
+                const size_t cell = row * 3 + a;
+                const float u = umin + (umax - umin) * (static_cast<float>(p16_out[cell * 2 + 0]) / 65535.0f);
+                const float ls = smin + (smax - smin) * (static_cast<float>(p16_out[cell * 2 + 1]) / 65535.0f);
+                const float sg = joint_adam::kEps * std::expm1(ls);
+                const float v = sg * sg;
+                const float m = (v == 0.0f) ? 0.0f : u * (sg + joint_adam::kEps);
+                return std::pair<float, float>{m, v};
+            };
+
+            const auto [m02, v02] = decode_mv(0, 2);
+            const auto [m00, v00] = decode_mv(0, 0);
+            const auto [m11, v11] = decode_mv(1, 1);
+            const auto [m20, v20] = decode_mv(2, 0);
+            const auto [m22, v22] = decode_mv(2, 2);
+            const auto [m32, v32] = decode_mv(3, 2);
+            const auto [m299_0, v299_0] = decode_mv(299, 0);
+
+            EXPECT_LE(m02, 0.0f);
+            EXPECT_NEAR(m02, 0.0f, 1e-4f);
+            EXPECT_NEAR(v02, 1e-4f, 1e-6f);
+            EXPECT_NEAR(m00, 0.03f, 2e-4f);
+            if (mode != 2) {
+                EXPECT_NEAR(m11, -0.04f, 2e-4f);
+                EXPECT_GE(m20, 0.0f);
+                EXPECT_NEAR(m20, 0.0f, 1e-4f);
+            } else {
+                EXPECT_LE(m11, 0.0f);
+                EXPECT_NEAR(m20, 0.04f, 2e-4f);
+            }
+            EXPECT_LE(m22, 0.0f);
+            EXPECT_NEAR(m22, 0.0f, 1e-4f);
+            EXPECT_NEAR(m32, 0.08f, 2e-4f);
+            EXPECT_LE(m299_0, 0.0f);
+            EXPECT_NEAR(m299_0, 0.0f, 1e-4f);
+            EXPECT_NEAR(v299_0, 1e-4f, 1e-6f);
+        }
+    }
+
+    TEST(ElongationCapTest, NonPlanarMinThicknessRatioPinsLidarAndSfmValues) {
+        using lfs::training::kernels::nonplanar_min_thickness_ratio;
+
+        // Disabled when elongation cap is off or invalid.
+        EXPECT_FLOAT_EQ(nonplanar_min_thickness_ratio(0.0f, 0.0f, false), 0.0f);
+        EXPECT_FLOAT_EQ(nonplanar_min_thickness_ratio(1.0f, 0.08f, true), 0.0f);
+        EXPECT_FLOAT_EQ(nonplanar_min_thickness_ratio(std::numeric_limits<float>::quiet_NaN(), 0.08f, true), 0.0f);
+
+        // Global (non-planarity-gated) max_flatness_ratio disables the lower floor to avoid conflicting bounds.
+        EXPECT_FLOAT_EQ(nonplanar_min_thickness_ratio(5.0f, 0.08f, false), 0.0f);
+        EXPECT_FLOAT_EQ(nonplanar_min_thickness_ratio(25.0f, 0.08f, false), 0.0f);
+
+        // Planarity-gated LiDAR profile pins the non-planar floor to max_flatness_ratio (0.08),
+        // decoupled from max_elongation_ratio.
+        EXPECT_NEAR(nonplanar_min_thickness_ratio(5.0f, 0.08f, true), 0.08f, 1e-6f);
+        EXPECT_NEAR(nonplanar_min_thickness_ratio(25.0f, 0.08f, true), 0.08f, 1e-6f);
+
+        // Un-gated SfM uses the gentle 1 / (2.5 * R) non-degenerate wafer floor:
+        // 0.016 at the SfM MRNF default R = 25.0, 0.08 at R = 5.0.
+        EXPECT_NEAR(nonplanar_min_thickness_ratio(25.0f, 0.0f, false), 0.016f, 1e-6f);
+        EXPECT_NEAR(nonplanar_min_thickness_ratio(5.0f, 0.0f, false), 0.08f, 1e-6f);
+    }
+
+    TEST(LidarFlatProfileTest, IgnoreMaskGatesSkyAndSealMapsAcrossDtypes) {
+        constexpr size_t H = 4, W = 4;
+        constexpr size_t N = H * W;
+        auto check_case = [&](const Tensor& mask, const bool seg_and_ignore) {
+            Tensor fg_bwd = Tensor::zeros({H, W}, Device::CUDA, DataType::UInt8);
+            Tensor seal = Tensor::full({H, W}, -2.0f, Device::CUDA, DataType::Float32);
+            Tensor solid = Tensor::full({H, W}, 5.0f, Device::CUDA, DataType::Float32);
+
+            LidarPriorProjector::apply_ignore_mask_to_sky_and_seal_maps(
+                mask, seg_and_ignore, &fg_bwd, &seal, &solid, nullptr);
+            cudaDeviceSynchronize();
+
+            const auto fg_cpu = fg_bwd.cpu();
+            const auto seal_cpu = seal.cpu();
+            const auto solid_cpu = solid.cpu();
+            for (size_t i = 0; i < N; ++i) {
+                if (i < 8) {
+                    EXPECT_EQ(fg_cpu.ptr<uint8_t>()[i], 255u) << "i=" << i;
+                    EXPECT_FLOAT_EQ(seal_cpu.ptr<float>()[i], 0.0f) << "i=" << i;
+                    EXPECT_FLOAT_EQ(solid_cpu.ptr<float>()[i], 0.0f) << "i=" << i;
+                } else {
+                    EXPECT_EQ(fg_cpu.ptr<uint8_t>()[i], 0u) << "i=" << i;
+                    EXPECT_FLOAT_EQ(seal_cpu.ptr<float>()[i], -2.0f) << "i=" << i;
+                    EXPECT_FLOAT_EQ(solid_cpu.ptr<float>()[i], 5.0f) << "i=" << i;
+                }
+            }
+        };
+
+        std::vector<float> mf(N, 1.0f);
+        for (size_t i = 0; i < 8; ++i)
+            mf[i] = (i == 0) ? std::numeric_limits<float>::quiet_NaN() : 0.0f;
+        check_case(Tensor::from_vector(mf, {H, W}, Device::CUDA), false);
+
+        std::vector<uint8_t> mu(N, 255u);
+        for (size_t i = 0; i < 8; ++i)
+            mu[i] = 0u;
+        check_case(make_u8_cuda_tensor(mu, {H, W}), false);
+
+        std::vector<uint8_t> ms(N, 255u);
+        for (size_t i = 0; i < 4; ++i)
+            ms[i] = 0u;
+        for (size_t i = 4; i < 8; ++i)
+            ms[i] = 128u;
+        check_case(make_u8_cuda_tensor(ms, {H, W}), true);
+
+        Tensor mb = Tensor::empty({H, W}, Device::CPU, DataType::Bool);
+        for (size_t i = 0; i < N; ++i)
+            mb.ptr<bool>()[i] = (i >= 8);
+        check_case(mb.cuda(), false);
+    }
+
+    TEST(LidarFlatProfileTest, MrnfPlanarSurfelMaskGrantsDecayReliefOnlyOnPlanarWalls) {
+        const auto logit = [](float p) { return std::log(p / (1.0f - p)); };
+        const auto sigmoid = [](float x) { return 1.0f / (1.0f + std::exp(-x)); };
+        constexpr size_t N = 4;
+        const std::vector<float> init_op = {logit(0.999f), logit(0.20f), logit(0.999f), logit(0.50f)};
+        const std::vector<float> init_sc(N * 3, std::log(0.10f));
+        Tensor raw_op = Tensor::from_vector(init_op, {N, 1}, Device::CUDA);
+        Tensor log_s = Tensor::from_vector(init_sc, {N, 3}, Device::CUDA);
+        Tensor rendered = Tensor::full({N}, 1.0f, Device::CUDA);
+        Tensor frozen = Tensor::empty({N}, Device::CPU, DataType::Bool);
+        Tensor planar = Tensor::empty({N}, Device::CPU, DataType::Bool);
+        for (size_t i = 0; i < N; ++i) {
+            frozen.ptr<bool>()[i] = (i == 3);
+            planar.ptr<bool>()[i] = (i == 0 || i == 1 || i == 3);
+        }
+        frozen = frozen.cuda();
+        planar = planar.cuda();
+
+        constexpr float kOpDecay = 0.04f;
+        constexpr float kScDecay = 0.10f;
+        mrnf_strategy::launch_mrnf_decay(
+            raw_op.ptr<float>(), log_s.ptr<float>(),
+            frozen.ptr<bool>(), N,
+            kOpDecay, kScDecay, /*train_t=*/0.0f, N,
+            nullptr, rendered.ptr<float>(), nullptr,
+            /*opaque_preserving=*/false, /*scale_decay_rendered_only=*/true,
+            /*max_elongation_ratio=*/0.0f,
+            planar.ptr<bool>(), N);
+        cudaDeviceSynchronize();
+
+        const auto op_out = raw_op.cpu().to_vector();
+        const auto sc_out = log_s.cpu().to_vector();
+
+        const float op0 = sigmoid(op_out[0]);
+        EXPECT_NEAR(op0, 0.999f, 1e-5f);
+        const float expected_sc0 = 0.10f * (1.0f - kScDecay * (0.35f + 0.65f * (1.0f - op0 * op0)));
+        EXPECT_NEAR(std::exp(sc_out[0 * 3 + 0]), expected_sc0, 1e-5f);
+
+        const float op1 = sigmoid(op_out[1]);
+        EXPECT_NEAR(op1, 0.20f - kOpDecay * 0.80f * 0.80f, 1e-4f);
+        const float expected_sc1 = 0.10f * (1.0f - kScDecay * (0.35f + 0.65f * (1.0f - op1 * op1)));
+        EXPECT_NEAR(std::exp(sc_out[1 * 3 + 0]), expected_sc1, 1e-5f);
+
+        EXPECT_NEAR(sigmoid(op_out[2]), 0.999f - kOpDecay, 1e-4f);
+        EXPECT_NEAR(std::exp(sc_out[2 * 3 + 0]), 0.10f * (1.0f - kScDecay), 1e-5f);
+
+        EXPECT_FLOAT_EQ(op_out[3], init_op[3]);
+        EXPECT_FLOAT_EQ(sc_out[3 * 3 + 0], init_sc[3 * 3 + 0]);
+    }
+
+    TEST(LidarFlatProfileTest, Phase2NearFieldBloatGuardKillsOffSurfaceBlobsAndCapsPancakes) {
+        std::vector<float> pts;
+        std::vector<float> nrms;
+        for (int ix = -25; ix <= 25; ++ix) {
+            for (int iz = 0; iz <= 50; ++iz) {
+                pts.push_back(ix * 0.10f);
+                pts.push_back(0.0f);
+                pts.push_back(iz * 0.10f);
+                nrms.push_back(0.0f);
+                nrms.push_back(-1.0f);
+                nrms.push_back(0.0f);
+            }
+        }
+        // Far-field LiDAR wall cluster at z = 14m (d_cam = 12m > 6m near_zone) so row 4 is anchored
+        // on a distant building surface and must stay completely untouched by the near-field guard.
+        for (int ix = -2; ix <= 2; ++ix) {
+            for (int iy = -2; iy <= 2; ++iy) {
+                pts.push_back(ix * 0.25f);
+                pts.push_back(-2.0f + iy * 0.25f);
+                pts.push_back(14.0f);
+                nrms.push_back(0.0f);
+                nrms.push_back(0.0f);
+                nrms.push_back(-1.0f);
+            }
+        }
+        const size_t n_pts = pts.size() / 3;
+        LidarPriorProjector proj;
+        ASSERT_TRUE(proj.initialize(Tensor::from_vector(pts, {n_pts, 3}, Device::CUDA),
+                                    Tensor::from_vector(nrms, {n_pts, 3}, Device::CUDA)));
+        std::vector<std::shared_ptr<Camera>> cams;
+        Tensor T_cam = Tensor::from_vector({0.0f, 1.5f, -2.0f}, {3}, Device::CUDA); // C = (0, -1.5, 2.0)
+        cams.push_back(std::make_shared<Camera>(
+            Tensor::eye(3, Device::CUDA), T_cam, 400.0f, 400.0f, 320.0f, 240.0f,
+            Tensor{}, Tensor{}, CameraModelType::PINHOLE, "c0", "", std::filesystem::path{}, 640, 480, 0));
+        ASSERT_EQ(proj.set_camera_corridor(cams, 0.70f, 0.80f, 0.25f, 0.10f), 1u);
+
+        const std::vector<float> init_means = {
+            0.0f, 0.80f, 2.0f,  // row 0: directly below cam (el_sin=-1.0 < -0.98, !near_shadow_kept), off-surface, 45cm -> KILLED
+            0.3f, 0.80f, 2.0f,  // row 1: off-surface 22cm -> survives, capped to 0.08m
+            0.0f, 0.00f, 2.0f,  // row 2: on-surface 43cm -> survives, capped to 0.10m
+            0.2f, 0.00f, 2.0f,  // row 3: on-surface 4cm -> untouched
+            0.0f, -2.0f, 14.0f, // row 4: far-field (>6m) anchored surface -> untouched
+            1.5f, 0.80f, 2.0f,  // row 5: near_shadow_kept (el_sin=-0.838 in [-0.98,-0.18], d_cam=2.75m), 50cm -> CAPPED (not killed!)
+        };
+        const std::vector<float> init_op(6, 3.0f);
+        const std::vector<float> init_sc = {
+            std::log(0.45f),
+            std::log(0.30f),
+            std::log(0.03f),
+            std::log(0.22f),
+            std::log(0.15f),
+            std::log(0.03f),
+            std::log(0.43f),
+            std::log(0.28f),
+            std::log(0.02f),
+            std::log(0.04f),
+            std::log(0.02f),
+            std::log(0.01f),
+            std::log(0.60f),
+            std::log(0.40f),
+            std::log(0.10f),
+            std::log(0.50f),
+            std::log(0.35f),
+            std::log(0.02f),
+        };
+        std::vector<float> init_rot(6 * 4, 0.0f);
+        for (int k = 0; k < 6; ++k)
+            init_rot[k * 4 + 0] = 1.0f;
+
+        Tensor m = Tensor::from_vector(init_means, {6, 3}, Device::CUDA);
+        Tensor op = Tensor::from_vector(init_op, {6, 1}, Device::CUDA);
+        Tensor sc = Tensor::from_vector(init_sc, {6, 3}, Device::CUDA);
+        Tensor rt = Tensor::from_vector(init_rot, {6, 4}, Device::CUDA);
+        Tensor fr = Tensor::zeros_bool({6}, Device::CUDA);
+        Tensor dl = Tensor::zeros_bool({6}, Device::CUDA);
+
+        const size_t killed = proj.enforce_support_shell(
+            m, op, sc, rt, fr, dl, false, nullptr, /*project_surface=*/false,
+            /*readback_count=*/true, {}, 0.0f, {0.0f, -1.0f, 0.0f}, /*floater_only_mode=*/true);
+        cudaDeviceSynchronize();
+
+        EXPECT_EQ(killed, 1u);
+        const auto op_h = op.cpu().to_vector();
+        const auto sc_h = sc.cpu().to_vector();
+        EXPECT_LE(op_h[0], -9.5f);
+        EXPECT_GT(op_h[1], 2.0f);
+        EXPECT_NEAR(std::exp(sc_h[1 * 3 + 0]), 0.08f, 1e-4f);
+        EXPECT_NEAR(std::exp(sc_h[1 * 3 + 1]), 0.08f, 1e-4f);
+        EXPECT_NEAR(std::exp(sc_h[1 * 3 + 2]), 0.03f, 1e-5f);
+        EXPECT_GT(op_h[2], 2.0f);
+        EXPECT_NEAR(std::exp(sc_h[2 * 3 + 0]), 0.10f, 1e-4f);
+        EXPECT_NEAR(std::exp(sc_h[2 * 3 + 1]), 0.10f, 1e-4f);
+        EXPECT_NEAR(std::exp(sc_h[2 * 3 + 2]), 0.02f, 1e-5f);
+        EXPECT_GT(op_h[3], 2.0f);
+        EXPECT_FLOAT_EQ(sc_h[3 * 3 + 0], init_sc[3 * 3 + 0]);
+        EXPECT_FLOAT_EQ(sc_h[3 * 3 + 1], init_sc[3 * 3 + 1]);
+        EXPECT_FLOAT_EQ(sc_h[3 * 3 + 2], init_sc[3 * 3 + 2]);
+        EXPECT_GT(op_h[4], 2.0f);
+        EXPECT_FLOAT_EQ(sc_h[4 * 3 + 0], init_sc[4 * 3 + 0]);
+        EXPECT_FLOAT_EQ(sc_h[4 * 3 + 1], init_sc[4 * 3 + 1]);
+        EXPECT_FLOAT_EQ(sc_h[4 * 3 + 2], init_sc[4 * 3 + 2]);
+        // Row 5 (near_shadow_kept below-camera dropout): must NOT be killed, only capped to 0.030 * d_cam.
+        const float d_cam5 = std::sqrt(1.5f * 1.5f + 2.3f * 2.3f);
+        const float expected_cap5 = std::clamp(0.030f * d_cam5, 0.08f, 0.14f);
+        EXPECT_GT(op_h[5], 2.0f);
+        EXPECT_NEAR(std::exp(sc_h[5 * 3 + 0]), expected_cap5, 1e-4f);
+        EXPECT_NEAR(std::exp(sc_h[5 * 3 + 1]), expected_cap5, 1e-4f);
+        EXPECT_NEAR(std::exp(sc_h[5 * 3 + 2]), 0.02f, 1e-5f);
+
+        // Without any camera anchors (num_near_cams == 0), the near-field bloat guard must not
+        // misclassify distant/off-surface splats as near-zone or kill/cap them.
+        LidarPriorProjector proj_no_cams;
+        ASSERT_TRUE(proj_no_cams.initialize(Tensor::from_vector(pts, {n_pts, 3}, Device::CUDA),
+                                            Tensor::from_vector(nrms, {n_pts, 3}, Device::CUDA)));
+        Tensor m0 = Tensor::from_vector({0.0f, 0.80f, 2.0f}, {1, 3}, Device::CUDA);
+        Tensor op0 = Tensor::from_vector({3.0f}, {1, 1}, Device::CUDA);
+        Tensor sc0 = Tensor::from_vector({std::log(0.45f), std::log(0.30f), std::log(0.03f)}, {1, 3}, Device::CUDA);
+        Tensor rt0 = Tensor::from_vector({1.0f, 0.0f, 0.0f, 0.0f}, {1, 4}, Device::CUDA);
+        Tensor fr0 = Tensor::zeros_bool({1}, Device::CUDA);
+        Tensor dl0 = Tensor::zeros_bool({1}, Device::CUDA);
+        const size_t killed_no_cams = proj_no_cams.enforce_support_shell(
+            m0, op0, sc0, rt0, fr0, dl0, false, nullptr, /*project_surface=*/false,
+            /*readback_count=*/true, {}, 0.0f, {0.0f, -1.0f, 0.0f}, /*floater_only_mode=*/true);
+        cudaDeviceSynchronize();
+        EXPECT_EQ(killed_no_cams, 0u);
+        EXPECT_GT(op0.cpu().to_vector()[0], 2.0f);
+        EXPECT_NEAR(std::exp(sc0.cpu().to_vector()[0]), 0.45f, 1e-4f);
+    }
+
+    TEST(LidarFlatProfileTest, SolidHoleErrorBoostWeightsOnlyIncrementWithoutSquaring) {
+        constexpr size_t H = 2, W = 2;
+        // Pre-weighted error_map values (already multiplied by valid_mask * roi_weight).
+        const std::vector<float> init_err = {0.0f, 0.40f, 0.80f, 0.20f};
+        const std::vector<float> alpha_h = {0.20f, 0.25f, 0.50f, 0.10f};
+        const std::vector<float> solid_h = {3.0f, 3.0f, 3.0f, 3.0f};
+        const std::vector<float> vmask_h = {0.0f, 0.50f, 1.0f, std::numeric_limits<float>::quiet_NaN()};
+        const std::vector<float> roi_h = {0.25f, 0.25f, 0.25f, 0.25f};
+
+        Tensor err = Tensor::from_vector(init_err, {H, W}, Device::CUDA);
+        Tensor alpha = Tensor::from_vector(alpha_h, {1, H, W}, Device::CUDA);
+        Tensor solid = Tensor::from_vector(solid_h, {H, W}, Device::CUDA);
+        Tensor fg = Tensor::zeros({H, W}, Device::CUDA, DataType::UInt8);
+        Tensor vmask = Tensor::from_vector(vmask_h, {H, W}, Device::CUDA);
+        Tensor roi = Tensor::from_vector(roi_h, {H, W}, Device::CUDA);
+
+        constexpr float kGamma = 0.60f;
+        LidarPriorProjector::add_solid_hole_error_boost(
+            alpha, solid, fg, err, kGamma, nullptr, &vmask, &roi);
+        cudaDeviceSynchronize();
+
+        const auto out = err.cpu().to_vector();
+        // Pixel 0 (valid_mask = 0): zero boost, existing error untouched.
+        EXPECT_FLOAT_EQ(out[0], 0.0f);
+        // Pixel 1 (valid_mask = 0.5, roi = 0.25): init_err NOT squared, boost scaled by 0.5 * 0.25.
+        EXPECT_NEAR(out[1], 0.40f + 0.50f * 0.25f * kGamma * (1.0f - 0.25f), 1e-6f);
+        // Pixel 2 (valid_mask = 1.0, roi = 0.25): init_err NOT squared, boost scaled by 1.0 * 0.25.
+        EXPECT_NEAR(out[2], 0.80f + 1.00f * 0.25f * kGamma * (1.0f - 0.50f), 1e-6f);
+        // Pixel 3 (valid_mask = NaN): zero boost, existing error untouched.
+        EXPECT_FLOAT_EQ(out[3], 0.20f);
     }
 
 } // namespace
