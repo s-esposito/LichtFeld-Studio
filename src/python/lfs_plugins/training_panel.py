@@ -143,6 +143,8 @@ def _optgs_path_display(params, prop):
     env = OPTGS_PATH_ENV[prop]
     if os.environ.get(env):
         return tr("training.optgs.from_env").format(os.path.basename(os.environ[env]), "$" + env)
+    if installed := optgs_paths.installed(prop):
+        return tr("training.optgs.from_env").format(os.path.basename(installed), "setup_optgs.sh")
     return tr("training.optgs.not_set")
 
 

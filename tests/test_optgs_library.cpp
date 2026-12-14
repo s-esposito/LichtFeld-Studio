@@ -38,6 +38,34 @@ TEST(OptgsLibrary, NotALibrary) {
 }
 
 #ifndef _WIN32
+TEST(OptgsLibrary, WithNoPathUsesTheInstalledLibrary) {
+    // What scripts/setup_optgs.sh installs: <data dir>/optgs/liboptgs.so. An explicit path and $OPTGS_LIBRARY win.
+    const auto data_dir = std::filesystem::temp_directory_path() / "lfs_optgs_data_dir";
+    const auto installed = data_dir / "optgs" / "liboptgs.so";
+    std::filesystem::create_directories(installed.parent_path());
+    std::ofstream(installed) << "not a shared library";
+    const char* previous = env("OPTGS_LIBRARY");
+    const std::string saved = previous ? previous : "";
+    unsetenv("OPTGS_LIBRARY");
+    setenv("LFS_RESOLVED_DATA_DIR", data_dir.c_str(), 1);
+
+    const auto lib = OptgsLibrary::load("");
+    ASSERT_FALSE(lib);
+    EXPECT_NE(lib.error().find("cannot load '" + installed.string() + "'"), std::string::npos) << lib.error();
+
+    setenv("OPTGS_LIBRARY", "/nonexistent/from_env.so", 1);
+    const auto from_env = OptgsLibrary::load("");
+    ASSERT_FALSE(from_env);
+    EXPECT_NE(from_env.error().find("'/nonexistent/from_env.so'"), std::string::npos) << from_env.error();
+
+    unsetenv("LFS_RESOLVED_DATA_DIR");
+    if (previous)
+        setenv("OPTGS_LIBRARY", saved.c_str(), 1);
+    else
+        unsetenv("OPTGS_LIBRARY");
+    std::filesystem::remove_all(data_dir);
+}
+
 TEST(OptgsLibrary, ALibraryWithoutTheVersionCallIsTooOld) {
     // A loadable library without optgs_api_version, as a liboptgs.so from before versioning is.
     const auto lib = OptgsLibrary::load("libm.so.6");

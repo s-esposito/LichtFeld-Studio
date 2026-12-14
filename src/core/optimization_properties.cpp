@@ -640,12 +640,12 @@ namespace lfs::core::param {
             .all_strategies()
             .string_prop(&OptimizationParameters::optgs_library,
                          "optgs_library", "optgs Library", d.optgs_library,
-                         "liboptgs.so for the optgs optimizer; empty: $OPTGS_LIBRARY, else the loader's path")
+                         "liboptgs.so for the optgs optimizer; empty: $OPTGS_LIBRARY, else the one scripts/setup_optgs.sh installed")
             .flags(PROP_NEEDS_RESTART)
             .all_strategies()
             .string_prop(&OptimizationParameters::optgs_model,
                          "optgs_model", "optgs Model", d.optgs_model,
-                         "The optgs model (.gguf) for the optgs optimizer; empty: $OPTGS_MODEL")
+                         "The optgs model (.gguf) for the optgs optimizer; empty: $OPTGS_MODEL, else the one scripts/setup_optgs.sh installed")
             .flags(PROP_NEEDS_RESTART)
             .all_strategies()
             .bool_prop(&OptimizationParameters::optgs_all_rows,

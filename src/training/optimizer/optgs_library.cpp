@@ -5,6 +5,7 @@
 #include "optgs_library.hpp"
 
 #include <cstdlib>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <mutex>
@@ -19,12 +20,23 @@
 namespace lfs::training::optgs {
 
     namespace {
-        std::string env_or(const std::string& value, const char* name, const char* fallback) {
+        // The file scripts/setup_optgs.sh installs under the user data folder, or empty when it is not there.
+        std::string installed(const char* file) {
+            const char* data_dir = std::getenv("LFS_RESOLVED_DATA_DIR");
+            if (!data_dir || !*data_dir)
+                return {};
+            const auto path = std::filesystem::path(data_dir) / "optgs" / file;
+            std::error_code ec;
+            return std::filesystem::is_regular_file(path, ec) ? path.string() : std::string();
+        }
+
+        // The path given, else the environment variable's, else the installed file's.
+        std::string resolve(const std::string& value, const char* env_name, const char* file) {
             if (!value.empty())
                 return value;
-            if (const char* env = std::getenv(name); env && *env)
+            if (const char* env = std::getenv(env_name); env && *env)
                 return env;
-            return fallback;
+            return installed(file);
         }
 
         void* open_library(const std::string& path, std::string& error) {
@@ -54,7 +66,9 @@ namespace lfs::training::optgs {
     } // namespace
 
     std::expected<std::shared_ptr<OptgsLibrary>, std::string> OptgsLibrary::load(const std::string& requested) {
-        const std::string path = env_or(requested, "OPTGS_LIBRARY", "liboptgs.so");
+        std::string path = resolve(requested, "OPTGS_LIBRARY", "liboptgs.so");
+        if (path.empty())
+            path = "liboptgs.so"; // on the loader's search path
 
         // A library is loaded once per path and never unloaded: the CUDA state it creates lives as long as the
         // process does.
@@ -68,9 +82,9 @@ namespace lfs::training::optgs {
         void* handle = open_library(path, error);
         if (!handle)
             return std::unexpected(std::format(
-                "optgs optimizer: cannot load '{}' ({}). Set optgs Library in the training panel, --optgs-library or "
-                "$OPTGS_LIBRARY to liboptgs.so from a build of optgs.cpp with -DOPTGS_CUDA=ON "
-                "-DOPTGS_BUILD_SHARED=ON.",
+                "optgs optimizer: cannot load '{}' ({}). Run scripts/setup_optgs.sh (docs/optgs_setup.md), or set "
+                "optgs Library in the training panel, --optgs-library or $OPTGS_LIBRARY to liboptgs.so from a build "
+                "of optgs.cpp with -DOPTGS_CUDA=ON -DOPTGS_BUILD_SHARED=ON.",
                 path, error));
 
         const auto version = reinterpret_cast<uint32_t (*)()>(find_symbol(handle, "optgs_api_version"));
@@ -118,9 +132,10 @@ namespace lfs::training::optgs {
 
     std::expected<std::unique_ptr<OptgsModel>, std::string> OptgsModel::load(std::shared_ptr<OptgsLibrary> library,
                                                                              const std::string& requested) {
-        const std::string path = env_or(requested, "OPTGS_MODEL", "");
+        const std::string path = resolve(requested, "OPTGS_MODEL", "model.gguf");
         if (path.empty())
-            return std::unexpected("optgs optimizer: no model. Set optgs Model in the training panel, --optgs-model "
+            return std::unexpected("optgs optimizer: no model. Run scripts/setup_optgs.sh --model FILE.gguf "
+                                   "(docs/optgs_setup.md), or set optgs Model in the training panel, --optgs-model "
                                    "or $OPTGS_MODEL to an optgs model (.gguf).");
         Model* model = nullptr;
         if (const int status = library->api().model_load(path.c_str(), &model); status != OK)

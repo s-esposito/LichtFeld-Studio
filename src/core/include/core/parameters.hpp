@@ -346,8 +346,9 @@ namespace lfs::core {
             // The views whose gradients add up into each update; an iteration is still one view. 0: the optimizer's
             // own (views_per_update()): 1 for Adam, kOptgsViewsPerStep for optgs, whose model was trained on that.
             int views_per_update = 0;
-            std::string optgs_library = ""; // liboptgs.so; empty: $OPTGS_LIBRARY, else liboptgs.so on the loader's path
-            std::string optgs_model = "";   // the optgs model (.gguf); empty: $OPTGS_MODEL
+            // Empty: the environment variable, else what scripts/setup_optgs.sh installed (<data dir>/optgs).
+            std::string optgs_library = ""; // liboptgs.so; $OPTGS_LIBRARY
+            std::string optgs_model = "";   // the optgs model (.gguf); $OPTGS_MODEL
             // optgs's two step variants, as optgs.cpp's own all_rows: off (setting A, the default) only the Gaussians
             // with a gradient, their neighbours searched every step (the model's released config, the fastest); on
             // (setting B) every Gaussian updated each step, their neighbours searched every optgs_knn_every steps.

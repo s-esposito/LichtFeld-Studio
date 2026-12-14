@@ -104,7 +104,8 @@ namespace lfs::training::optgs {
     // liboptgs.so, loaded once per path and kept for the life of the process (a CUDA library is not unloaded).
     class OptgsLibrary {
     public:
-        // `path` empty: $OPTGS_LIBRARY, else "liboptgs.so" on the loader's search path. The error says what to fix.
+        // `path` empty: $OPTGS_LIBRARY, else the one scripts/setup_optgs.sh installed (<data dir>/optgs), else
+        // "liboptgs.so" on the loader's search path. The error says what to fix.
         static std::expected<std::shared_ptr<OptgsLibrary>, std::string> load(const std::string& path);
 
         const Api& api() const { return api_; }
@@ -121,7 +122,7 @@ namespace lfs::training::optgs {
     // An optgs model (.gguf), freed with the object.
     class OptgsModel {
     public:
-        // `path` empty: $OPTGS_MODEL.
+        // `path` empty: $OPTGS_MODEL, else the one scripts/setup_optgs.sh installed (<data dir>/optgs/model.gguf).
         static std::expected<std::unique_ptr<OptgsModel>, std::string> load(std::shared_ptr<OptgsLibrary> library,
                                                                             const std::string& path);
         ~OptgsModel();

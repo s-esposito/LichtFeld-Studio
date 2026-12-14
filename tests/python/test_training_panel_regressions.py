@@ -3320,6 +3320,23 @@ def test_optgs_remembers_the_library_and_model_chosen(training_panel_module, mon
     assert params.values["optgs_model"] == "mine.gguf"  # set paths win; missing files are not offered
 
 
+def test_optgs_paths_show_the_installed_files_when_none_is_set(training_panel_module, monkeypatch, tmp_path):
+    installed = tmp_path / "optgs"
+    installed.mkdir()
+    (installed / "liboptgs.so").write_text("")
+    monkeypatch.setenv("LFS_RESOLVED_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("OPTGS_LIBRARY", raising=False)
+    monkeypatch.delenv("OPTGS_MODEL", raising=False)
+    monkeypatch.setattr(training_panel_module, "tr", {"training.optgs.from_env": "{} (from {})",
+                                                      "training.optgs.not_set": "Not set"}.get)
+    display = training_panel_module._optgs_path_display
+
+    assert display(None, "optgs_library") == "liboptgs.so (from setup_optgs.sh)"
+    assert display(None, "optgs_model") == "Not set"  # no model installed
+    monkeypatch.setenv("OPTGS_LIBRARY", "/elsewhere/mine.so")
+    assert display(None, "optgs_library") == "mine.so (from $OPTGS_LIBRARY)"
+
+
 def test_locales_define_the_optgs_conflict_dialog():
     locale_dir = Path(__file__).parent.parent.parent / "src" / "visualizer" / "gui" / "resources" / "locales"
     for locale_path in locale_dir.glob("*.json"):
