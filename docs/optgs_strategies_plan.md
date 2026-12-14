@@ -170,6 +170,7 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 4a0a8be3a | Review: the external step returns nothing; deleted rows kept dead by a masked fill (no GPU sync per step); one AdamOptimizer helper for the per-row resets; stubs for the panel's optgs calls | same runs as above |
 | 1edbc22b7 | Setup in one command: `scripts/setup_optgs.sh` builds and installs the library and the model; the loader finds them with no path set | script run in a fresh data folder (build 30 s), then MCMC 2000 iterations with no optgs path: 24.21 dB |
 | 17c6bfe67 | Setup makes the model: optgs.cpp's `get_model.sh` downloads the released checkpoint from Hugging Face and converts it; no model to hand over | setup with no arguments in a fresh data folder: library built, model byte-identical to the reference (sha256 350fd87d), both load |
+| 62bdaaf10 | Default model `joint_resplat_v2` (Learn2Splat trained with the released ReSplat-Base initializer); `--checkpoint joint` for the paper's | setup in a fresh data folder with each: both byte-identical to their reference GGUF (e7f825c9, 350fd87d), both load; not yet trained with (GPU reserved) |
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
 LichtFeld's default since 5fdd85508; B: every Gaussian, neighbours every 100 steps, `--optgs-all-rows`; until
