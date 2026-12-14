@@ -4843,8 +4843,9 @@ namespace lfs::training {
             }
             // The strategy's optimizer was given them by create_optimizer.
             if (const int views = lfs::core::param::views_per_update(params_.optimization); views > 1)
-                LOG_INFO("{} views per update: the gradients of {} iterations add up into each {} update", views,
-                         views, optgs_ ? "optgs" : "Adam");
+                LOG_INFO("{} views per update: the gradients of {} iterations are {} into each {} update", views,
+                         views, params_.optimization.view_loss_reduction == "mean" ? "averaged" : "summed",
+                         optgs_ ? "optgs" : "Adam");
             apply_frozen_ranges_to_optimizer(
                 splat,
                 strategy_->get_optimizer(),
