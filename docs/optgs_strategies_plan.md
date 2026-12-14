@@ -180,6 +180,8 @@ Change log of the optgs performance and memory work (one commit each, so any can
 | 429923608 | Panel: the Views per Update select writes its value (it raised AttributeError and stayed Auto) | new panel test fails before, passes after; panel and property tests 179 passed |
 | f503ae7e5 | Panel: the optgs Update Every Gaussian checkbox writes its value too (same AttributeError); properties with a binding still write through it | new panel test fails before, passes after; panel and property tests 180 passed |
 | 5f97cd423 | Panel: Views per Update shows the number in use (Adam 1, optgs 8) instead of an Auto entry; choosing an optimizer resets it to that optimizer's own | panel tests 181 passed (new: defaults and reset on switch, no Auto option); app built |
+| 1e7e6aab7 | optgs sets the SSIM weight its model was trained with (`lambda_dssim` 0.2; MRNF's preset had 0.22) | new C++ test passes (CPU) |
+| 68e452f8b | Combine Views: `--view-loss-reduction sum|mean` and a panel select below Views per Update; sum (default) as before, mean divides by the views in the update | panel tests 182 passed; app and tests built; `--help` lists it; the C++ sum/mean test is not run yet (GPU reserved) |
 
 Settings A and B on v6, garden 4x 16k (A: only the Gaussians with a gradient, neighbours searched every step,
 LichtFeld's default since 5fdd85508; B: every Gaussian, neighbours every 100 steps, `--optgs-all-rows`; until
