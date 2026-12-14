@@ -2282,7 +2282,7 @@ class TrainingPanel(Panel):
         try:
             value = int(val_str)
             if value != getattr(params, prop):
-                setattr(params, prop, value)
+                params.set(prop, value)
         except (ValueError, TypeError):
             pass
 

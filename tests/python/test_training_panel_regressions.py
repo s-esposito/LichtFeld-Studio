@@ -2411,6 +2411,37 @@ def test_restored_control_echo_is_not_an_edit(
     assert params.writes == [(prop, changed)]
 
 
+def test_int_select_writes_a_property_read_by_name(training_panel_module, monkeypatch):
+    # Like lichtfeld.OptimizationParams: properties without an attribute binding are read
+    # through __getattr__ and written only through set().
+    class Params:
+        __slots__ = ("value", "writes")
+
+        def __init__(self):
+            self.value = 0
+            self.writes = []
+
+        def has_params(self):
+            return True
+
+        def __getattr__(self, name):
+            if name == "views_per_update":
+                return self.value
+            raise AttributeError(name)
+
+        def set(self, name, value):
+            self.writes.append((name, value))
+            self.value = value
+
+    params = Params()
+    monkeypatch.setattr(training_panel_module.lf, "optimization_params", lambda: params)
+    panel = training_panel_module.TrainingPanel()
+    panel._set_int_param("views_per_update", "8")
+    assert params.writes == [("views_per_update", 8)]
+    panel._set_int_param("views_per_update", "8")
+    assert params.writes == [("views_per_update", 8)]
+
+
 @pytest.mark.parametrize(
     ("prop", "saved", "control_echo"),
     [
